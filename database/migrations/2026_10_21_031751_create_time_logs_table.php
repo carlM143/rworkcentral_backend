@@ -20,7 +20,7 @@ return new class extends Migration
             $table->unsignedInteger('undertime_minutes')->default(0);
             $table->unsignedInteger('worked_minutes')->default(0);
             $table->unsignedInteger('overtime_minutes')->default(0);
-            $table->string('source')->default('manual');
+            $table->string('source')->default('biometric_import'); // manual, biometric_import, qr, wfh, approved_correction
             $table->text('remarks')->nullable();
             $table->string('status')->default('incomplete');
             $table->index(['employee_id', 'work_date']);

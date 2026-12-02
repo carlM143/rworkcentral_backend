@@ -114,6 +114,9 @@ class EmployeeTimeLogCorrectionSeeder extends Seeder
 
                         'status' => $sample['status'],
 
+                        // Sample logs come from the biometric device, same as TimeLogSeeder
+                        'source' => 'biometric_import',
+
                         'remarks' => $sample['time_in'] === null
                             ? 'Test record: Missing Time In for correction request.'
                             : 'Sample employee attendance record.',

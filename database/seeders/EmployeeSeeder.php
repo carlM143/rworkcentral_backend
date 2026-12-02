@@ -90,6 +90,9 @@ class EmployeeSeeder extends Seeder
                     [
                         'user_id' => $user->id,
                         'department_id' => $department->id,
+                        // Sample biometric device ID from emp_id: 1001 → BIO-0001
+                        'biometric_no' => $item['biometric_no']
+                            ?? 'BIO-' . str_pad((string) ($item['emp_id'] - 1000), 4, '0', STR_PAD_LEFT),
                         'firstname' => $item['firstname'],
                         'lastname' => $item['lastname'],
                         'middlename' => $item['middlename'],
@@ -157,8 +160,6 @@ class EmployeeSeeder extends Seeder
                 );
             });
         }
-
-        $this->call(EmployeeTimeLogCorrectionSeeder::class);
     }
 
     /**

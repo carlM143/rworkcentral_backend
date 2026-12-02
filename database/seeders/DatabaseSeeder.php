@@ -13,7 +13,7 @@ class DatabaseSeeder extends Seeder
     {
         $this->call([
             RoleSeeder::class,
-            TimekeepingPrivilegeSeeder::class,
+            // TimekeepingPrivilegeSeeder::class,
             UserSeeder::class,
             CompanySeeder::class,
             ContributionTypeSeeder::class,
@@ -42,7 +42,7 @@ class DatabaseSeeder extends Seeder
 
             EmployeeLifecycleSeeder::class,
 
-            TimeLogSeeder::class,
+            // TimeLogSeeder::class,
 
             HolidayPayRuleSeeder::class,
 

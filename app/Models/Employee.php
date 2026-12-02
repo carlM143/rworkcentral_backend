@@ -13,6 +13,7 @@ class Employee extends Model
         'user_id',
         'department_id',
         'emp_id',
+        'biometric_no',
         'firstname',
         'lastname',
         'middlename',

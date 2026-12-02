@@ -29,6 +29,8 @@ return new class extends Migration
             $table->decimal('total_payable_amount', 12, 2);
             $table->decimal('opening_balance', 12, 2);
             $table->decimal('deduction_amount', 12, 2);
+            // How many months the loan is deducted (payment term)
+            $table->unsignedSmallInteger('term_months')->nullable();
 
             $table->date('loan_date')->nullable();
             $table->date('deduction_start_date');

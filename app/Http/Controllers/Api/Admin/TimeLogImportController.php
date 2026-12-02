@@ -198,6 +198,10 @@ class TimeLogImportController extends Controller
                         $employeeCache[$employeeNumber] =
                             Employee::query()
                                 ->where('emp_id', $employeeNumber)
+                                ->first()
+                            // Biometric devices export their own user ID
+                            ?? Employee::query()
+                                ->where('biometric_no', $employeeNumber)
                                 ->first();
                     }
 

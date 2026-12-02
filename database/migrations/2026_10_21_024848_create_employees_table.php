@@ -13,6 +13,8 @@ return new class extends Migration
             $table->foreignId('user_id')->nullable()->unique()->constrained('users')->nullOnDelete();
             $table->foreignId('department_id')->nullable()->constrained('departments')->nullOnDelete();
             $table->unsignedInteger('emp_id')->unique();
+            // The employee's user ID enrolled in the biometric device (used by the attendance import)
+            $table->string('biometric_no', 50)->nullable()->unique();
             $table->string('firstname');
             $table->string('lastname');
             $table->string('middlename')->nullable();

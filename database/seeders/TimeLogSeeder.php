@@ -28,6 +28,9 @@ class TimeLogSeeder extends Seeder
 
     private const SAMPLE_REMARKS = 'Sample attendance for payroll testing.';
 
+    /** Sample logs come from the biometric device (employees.biometric_no), not manual entry. */
+    private const SOURCE = 'biometric_import';
+
     /**
      * Dates nobody worked (non-working holidays), so no time logs are created.
      * Nov 1, 2026 — All Saints' Day (also a Sunday)
@@ -100,6 +103,12 @@ class TimeLogSeeder extends Seeder
                 continue;
             }
 
+            // Biometric logs need the employee's device ID
+            if (!$employee->biometric_no) {
+                $this->command?->warn("Skipped {$employee->firstname} {$employee->lastname}: no biometric number. Run EmployeeSeeder first.");
+                continue;
+            }
+
             // No attendance before the employee was hired
             $hired = $employee->latestEmployment?->date_hired
                 ? Carbon::parse($employee->latestEmployment->date_hired)->toDateString()
@@ -148,7 +157,8 @@ class TimeLogSeeder extends Seeder
                         'work_schedule_id' => $schedule->id,
                         'grace_period_minutes' => $grace,
                         'overtime_minutes' => 0,
-                        'source' => 'manual',
+                        // Same source as Admin › Time Logs › Import (biometric CSV)
+                        'source' => self::SOURCE,
                         'remarks' => self::SAMPLE_REMARKS,
                     ]
                 );
