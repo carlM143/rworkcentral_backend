@@ -45,13 +45,10 @@ class PayrollPeriodController extends Controller
         return [
             'period_name' => ['required', 'string', 'max:255'],
             'cutoff_number' => ['required', 'integer', 'in:1,2'],
-            'pay_period_start' => [
-                'required',
-                'date',
-                Rule::unique('payroll_periods', 'pay_period_start')
-                    ->where('company_id', $companyId)
-                    ->ignore($ignoreId),
-            ],
+            // Not unique: HR may create another period with the same dates for employees
+            // skipped in the first one (e.g. missing bank details). Double pay is blocked
+            // per employee in Individual Payroll instead.
+            'pay_period_start' => ['required', 'date'],
             'pay_period_end' => ['required', 'date', 'after_or_equal:pay_period_start'],
             'cutoff_start' => ['required', 'date'],
             'cutoff_end' => ['required', 'date', 'after_or_equal:cutoff_start'],
@@ -62,7 +59,6 @@ class PayrollPeriodController extends Controller
     private function messages(): array
     {
         return [
-            'pay_period_start.unique' => 'A payroll period with this start date already exists.',
             'pay_period_end.after_or_equal' => 'Payroll period end must be on or after its start.',
             'cutoff_end.after_or_equal' => 'Cut-off end must be on or after the cut-off start.',
             'payment_date.after_or_equal' => 'Payment date must be on or after the cut-off end.',

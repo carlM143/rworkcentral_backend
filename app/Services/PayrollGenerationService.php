@@ -42,13 +42,17 @@ class PayrollGenerationService
     ) {
     }
 
-    public function generate(PayrollPeriod $period, ?int $groupId, ?int $userId): array
+    /**
+     * @param  int[]|null  $employeeIds  only these employees (Individual Payroll); null = everyone in the period
+     */
+    public function generate(PayrollPeriod $period, ?int $groupId, ?int $userId, ?array $employeeIds = null): array
     {
         $start = $period->cutoff_start->format('Y-m-d');
         $end = $period->cutoff_end->format('Y-m-d');
 
         $assignments = EmployeePayrollGroupAssignment::query()
             ->with('payrollGroup:id,group_name,frequency')
+            ->when($employeeIds !== null, fn ($q) => $q->whereIn('employee_id', $employeeIds))
             ->whereDate('effective_from', '<=', $end)
             ->where(fn ($q) => $q->whereNull('effective_to')
                 ->orWhereDate('effective_to', '>=', $start))

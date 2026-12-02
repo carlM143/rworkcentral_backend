@@ -20,7 +20,7 @@ use Illuminate\Database\Seeder;
 class TimeLogSeeder extends Seeder
 {
     private const START_DATE = '2026-11-01';
-    private const END_DATE = '2026-11-25';
+    private const END_DATE = '2026-12-01';
 
     /** Employees seeded by EmployeeSeeder (RWEB list). */
     private const FIRST_EMP_ID = 1001;

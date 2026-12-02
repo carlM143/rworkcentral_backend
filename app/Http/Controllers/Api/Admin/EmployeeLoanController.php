@@ -114,6 +114,8 @@ class EmployeeLoanController extends Controller
         $validated['opening_balance'] =
             $validated['total_payable_amount'];
 
+        $validated = $this->applyTerm($validated);
+
         // Default: whole monthly deduction on the 1st cutoff.
         $validated['first_cutoff_percent'] ??= 100;
         $validated['second_cutoff_percent'] ??= 0;
@@ -158,6 +160,8 @@ class EmployeeLoanController extends Controller
         $validated['opening_balance'] =
             $validated['total_payable_amount'];
 
+        $validated = $this->applyTerm($validated);
+
         $employeeLoan->update($validated);
 
         return response()->json([
@@ -193,6 +197,34 @@ class EmployeeLoanController extends Controller
                 : "Deduction schedule changed from {$before} to {$after}. It applies to payrolls generated from now on.",
             'data' => $this->formatLoan($this->reload($employeeLoan)),
         ]);
+    }
+
+    /** deduction_amount × term_months must cover total_payable_amount. */
+    private function coversTerm(): \Closure
+    {
+        return function (string $attribute, mixed $value, \Closure $fail) {
+            $total = request()->input('total_payable_amount');
+            $months = request()->input('term_months');
+
+            if (is_numeric($value) && is_numeric($total) && is_numeric($months) && (int) $months > 0
+                && round((float) $value * (int) $months, 2) < round((float) $total, 2)) {
+                $needed = number_format(EmployeeLoan::monthlyDeductionFor((float) $total, (int) $months), 2);
+                $fail("The monthly deduction is too small to pay off the loan in {$months} month(s). It must be at least {$needed}.");
+            }
+        };
+    }
+
+    /** Fills deduction_amount from the term when it was not given. */
+    private function applyTerm(array $validated): array
+    {
+        if (! isset($validated['deduction_amount'])) {
+            $validated['deduction_amount'] = EmployeeLoan::monthlyDeductionFor(
+                (float) $validated['total_payable_amount'],
+                (int) $validated['term_months']
+            );
+        }
+
+        return $validated;
     }
 
     /** First + second cutoff percent must total 100, like contribution deduction settings. */
@@ -289,11 +321,19 @@ class EmployeeLoanController extends Controller
                 'required', 'numeric', 'gte:principal_amount',
             ],
 
-            // Monthly deduction; split between cutoffs by the percents below
+            // How many months the loan is deducted
+            'term_months' => [
+                'required', 'integer', 'min:1', 'max:600',
+            ],
+
+            // Monthly deduction; split between cutoffs by the percents below.
+            // Optional: when omitted it is computed as total_payable_amount / term_months.
+            // When given, it must pay off the loan within term_months.
             'deduction_amount' => [
-                'required', 'numeric',
+                'nullable', 'numeric',
                 'min:0.01',
                 'lte:total_payable_amount',
+                $this->coversTerm(),
             ],
 
             // Optional (default 100 / 0 = 1st cutoff only)
@@ -373,6 +413,9 @@ class EmployeeLoanController extends Controller
             'total_payable_amount' => (float) $loan->total_payable_amount,
             'opening_balance' => (float) $loan->opening_balance,
             'deduction_amount' => (float) $loan->deduction_amount, // per month
+            'term_months' => $loan->term_months,
+            'months_paid' => $loan->monthsPaid($balance),
+            'remaining_months' => $loan->remainingMonths($balance),
 
             'first_cutoff_percent' => (float) $loan->first_cutoff_percent,
             'second_cutoff_percent' => (float) $loan->second_cutoff_percent,

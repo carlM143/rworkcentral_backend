@@ -171,9 +171,11 @@ class LoanController extends Controller
             'loan_date' => $loan->loan_date?->format('Y-m-d'),
             'deduction_start_date' => $loan->deduction_start_date?->format('Y-m-d'),
             'next_due_date' => $status === 'Active' ? $this->nextDueDate($loan, $context) : null,
-            'remaining_installments' => $status === 'Active' && $installment > 0
-                ? (int) ceil(round($outstanding / $installment, 4))
-                : 0,
+            'term_months' => $loan->term_months,
+            'months_paid' => $loan->monthsPaid($outstanding),
+            // Months of deductions left (based on the outstanding balance)
+            'remaining_months' => $loan->remainingMonths($outstanding),
+            'remaining_installments' => $status === 'Active' ? $loan->remainingMonths($outstanding) : 0,
             'remarks' => $loan->remarks,
 
             'summary' => [

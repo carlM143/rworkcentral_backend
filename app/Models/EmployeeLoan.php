@@ -17,6 +17,7 @@ class EmployeeLoan extends Model
         'total_payable_amount',
         'opening_balance',
         'deduction_amount',
+        'term_months',
         'first_cutoff_percent',
         'second_cutoff_percent',
         'loan_date',
@@ -32,6 +33,7 @@ class EmployeeLoan extends Model
             'total_payable_amount' => 'decimal:2',
             'opening_balance' => 'decimal:2',
             'deduction_amount' => 'decimal:2',
+            'term_months' => 'integer',
             'first_cutoff_percent' => 'decimal:2',
             'second_cutoff_percent' => 'decimal:2',
             'loan_date' => 'date',
@@ -58,6 +60,37 @@ class EmployeeLoan extends Model
     public function transactions(): HasMany
     {
         return $this->hasMany(EmployeeLoanTransaction::class);
+    }
+
+    /** Monthly deduction that pays off $totalPayable in $months (rounded up to the centavo). */
+    public static function monthlyDeductionFor(float $totalPayable, int $months): float
+    {
+        return $months > 0 ? ceil(round($totalPayable / $months * 100, 4)) / 100 : 0.0;
+    }
+
+    /**
+     * Months of deductions left for the given outstanding balance.
+     * Based on the balance (not a count of payrolls), so manual payments and adjustments are reflected.
+     */
+    public function remainingMonths(float $outstanding): int
+    {
+        $monthly = (float) $this->deduction_amount;
+
+        if ($outstanding <= 0 || $monthly <= 0) {
+            return 0;
+        }
+
+        return (int) ceil(round($outstanding / $monthly, 4));
+    }
+
+    /** Months already covered by payments (term_months - remaining). Null when the loan has no term. */
+    public function monthsPaid(float $outstanding): ?int
+    {
+        if (! $this->term_months) {
+            return null;
+        }
+
+        return max(0, (int) $this->term_months - $this->remainingMonths($outstanding));
     }
 
     /** Percent of the monthly deduction taken in this cutoff (1 = first, 2 = second). */

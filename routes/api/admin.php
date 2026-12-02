@@ -28,6 +28,7 @@ use App\Http\Controllers\Api\Admin\PayrollGenerationController;
 use App\Http\Controllers\Api\Admin\PayrollGroupController;
 use App\Http\Controllers\Api\Admin\PayrollPeriodController;
 use App\Http\Controllers\Api\Admin\PayrollReadinessController;
+use App\Http\Controllers\Api\Admin\IndividualPayrollController;
 use App\Http\Controllers\Api\Admin\PositionController;
 use App\Http\Controllers\Api\Admin\RestDaySwitchRequestController;
 use App\Http\Controllers\Api\Admin\SalaryAdjustmentController;
@@ -332,6 +333,21 @@ Route::get('payroll-readiness', [PayrollReadinessController::class, 'index']);
 Route::get('payroll-generation/{payrollPeriod}', [PayrollGenerationController::class, 'index']);
 Route::post('payroll-generation/{payrollPeriod}/generate', [PayrollGenerationController::class, 'generate']);
 Route::post('payroll-generation/{payrollPeriod}/finalize', [PayrollGenerationController::class, 'finalize']);
+
+// ============================================
+// INDIVIDUAL PAYROLL (for employees not in regular payroll cutoff)
+// ============================================
+
+Route::prefix('payroll-periods/{payrollPeriod}/individual-payroll')->group(function () {
+    Route::get('eligible-employees', [IndividualPayrollController::class, 'eligibleEmployees']);
+    Route::post('generate', [IndividualPayrollController::class, 'generate']);
+    Route::get('/', [IndividualPayrollController::class, 'index']);
+    Route::delete('/', [IndividualPayrollController::class, 'destroy']);
+});
+
+
+// ============================================
+// QR GENERATION
 
 
 

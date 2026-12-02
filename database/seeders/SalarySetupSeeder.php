@@ -12,7 +12,11 @@ use Illuminate\Database\Seeder;
  *
  * The basic salaries are PLACEHOLDERS (random, roughly scaled by position)
  * because the client has not given the amounts yet. Replace them once received.
- * Allowance and bank details are not set here.
+ * Allowance is not set here.
+ *
+ * Bank details are SAMPLE values (bank, account name = employee name, account number
+ * built from emp_id) so Payroll Readiness and payroll generation can be tested.
+ * They are only filled in when empty, so real bank details entered by HR are kept.
  */
 class SalarySetupSeeder extends Seeder
 {
@@ -47,15 +51,56 @@ class SalarySetupSeeder extends Seeder
         foreach (self::BASIC_SALARIES as $empId => $basicSalary) {
             $employee = Employee::where('emp_id', $empId)->firstOrFail();
 
-            // Only these two columns are written, so allowance and bank
-            // details already saved for the employee are kept.
-            SalarySetup::updateOrCreate(
+            // Only these two columns are always written, so an allowance
+            // already saved for the employee is kept.
+            $setup = SalarySetup::updateOrCreate(
                 ['employee_id' => $employee->id],
                 [
                     'salary_type_id' => $monthlyTypeId,
                     'basic_salary' => $basicSalary,
                 ]
             );
+
+            // Test case: this employee has NO bank details, so payroll skips them
+            // ("Bank details are incomplete.") and Payroll Readiness shows a warning.
+            if ($empId === self::NO_BANK_EMP_ID) {
+                $setup->update([
+                    'bank_name' => null,
+                    'account_name' => null,
+                    'account_number' => null,
+                ]);
+
+                continue;
+            }
+
+            // Sample bank details, only for the fields that are still empty
+            $bank = $this->sampleBank($employee, $empId);
+            $missing = array_filter(
+                $bank,
+                fn ($value, $field) => blank($setup->{$field}),
+                ARRAY_FILTER_USE_BOTH
+            );
+
+            if ($missing) {
+                $setup->update($missing);
+            }
         }
     }
+
+    /** @return array{bank_name: string, account_name: string, account_number: string} */
+    private function sampleBank(Employee $employee, int $empId): array
+    {
+        return [
+            'bank_name' => self::BANKS[$empId % count(self::BANKS)],
+            'account_name' => mb_strtoupper(trim("{$employee->firstname} {$employee->lastname}")),
+            // 12 digits, unique per employee: 0010 + 0000 + emp_id (e.g. 001000001001)
+            'account_number' => '00100000' . str_pad((string) $empId, 4, '0', STR_PAD_LEFT),
+        ];
+    }
+
+    /** Employee left WITHOUT bank details to test skipping (Evangelio, Charles). */
+    private const NO_BANK_EMP_ID = 1019;
+
+    /** Sample banks used for the placeholder bank details. */
+    private const BANKS = ['BDO Unibank', 'BPI', 'Metrobank', 'Landbank', 'UnionBank'];
 }

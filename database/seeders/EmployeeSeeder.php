@@ -15,6 +15,7 @@ use App\Models\SalarySetup;
 use App\Models\SalaryType;
 use App\Models\User;
 use App\Models\WorkSchedule;
+use App\Models\GovernmentRequirement;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -102,6 +103,23 @@ class EmployeeSeeder extends Seeder
                     ]
                 );
 
+
+                // Government IDs connected to the current employee.
+                // Uses $item['government'] when given, otherwise sample numbers built from emp_id.
+                // A number already saved (e.g. typed in by HR) is never overwritten.
+                foreach ($this->governmentIds($item) as $idName => $idNumber) {
+                    $requirement = GovernmentRequirement::firstOrNew([
+                        'employee_id' => $employee->id,
+                        'id_name' => $idName,
+                    ]);
+
+                    if (blank($requirement->id_number)) {
+                        $requirement->id_number = $idNumber;
+                        $requirement->save();
+                    }
+                }
+
+
                 Employment::updateOrCreate(
                     ['employee_id' => $employee->id],
                     [
@@ -141,6 +159,28 @@ class EmployeeSeeder extends Seeder
         }
 
         $this->call(EmployeeTimeLogCorrectionSeeder::class);
+    }
+
+    /**
+     * SSS, PhilHealth, Pag-IBIG and TIN numbers in the Philippine formats.
+     * Sample numbers are derived from emp_id so they are unique and stay the same on every run.
+     * To use real numbers for an employee, add to their entry in employees():
+     *   'government' => ['SSS' => '34-1234567-8', 'PhilHealth' => '12-345678901-2', ...]
+     *
+     * @return array<string, string>
+     */
+    private function governmentIds(array $item): array
+    {
+        $n = str_pad((string) $item['emp_id'], 4, '0', STR_PAD_LEFT); // e.g. 1001
+
+        $samples = [
+            'SSS' => "34-{$n}000-" . ($item['emp_id'] % 10),          // 10 digits: 34-1001000-1
+            'PhilHealth' => "12-0{$n}0000-" . ($item['emp_id'] % 10), // 12 digits: 12-010010000-1
+            'Pag-IBIG' => "1210-{$n}-0000",                           // 12 digits: 1210-1001-0000
+            'TIN' => '123-' . substr($n, 0, 3) . '-' . substr($n, 1, 3) . '-000', // 123-100-001-000
+        ];
+
+        return array_merge($samples, $item['government'] ?? []);
     }
 
     private function email(array $item): string
