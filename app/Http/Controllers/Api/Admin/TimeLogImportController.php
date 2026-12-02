@@ -143,6 +143,9 @@ class TimeLogImportController extends Controller
                         $row
                     );
 
+                    // A file saved in Excel turns 2026-11-03 into 11/3/2026
+                    $row['work_date'] = $this->normalizeDate($row['work_date']);
+
                     $validation = Validator::make($row, [
                         'emp_id' => [
                             'required',
@@ -503,6 +506,20 @@ class TimeLogImportController extends Controller
         }
     }
 
+    /**
+     * Converts the dates Excel writes (11/3/2026 or 11/03/2026, month first) to Y-m-d.
+     * Anything else is returned unchanged so validation reports it.
+     */
+    private function normalizeDate(string $value): string
+    {
+        if (preg_match('#^(\d{1,2})/(\d{1,2})/(\d{4})$#', $value, $m)
+            && checkdate((int) $m[1], (int) $m[2], (int) $m[3])) {
+            return sprintf('%04d-%02d-%02d', $m[3], $m[1], $m[2]);
+        }
+
+        return $value;
+    }
+
     private function parseDateTime(
         string $date,
         string $time
@@ -514,6 +531,9 @@ class TimeLogImportController extends Controller
         $formats = [
             'Y-m-d H:i',
             'Y-m-d H:i:s',
+            // Excel drops the leading zero: 8:20 instead of 08:20
+            'Y-m-d G:i',
+            'Y-m-d G:i:s',
             'Y-m-d g:i A',
             'Y-m-d h:i A',
             'Y-m-d g:i:s A',
