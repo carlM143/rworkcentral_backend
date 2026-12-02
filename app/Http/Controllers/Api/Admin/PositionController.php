@@ -3,32 +3,30 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\Company;
 use App\Models\Position;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
+/**
+ * Positions belong to a department, and departments belong to one of the system's companies.
+ * Optional filters: ?company_id= and ?department_id=
+ */
 class PositionController extends Controller
 {
-    private function companyId(): int
-    {
-        return Company::query()->sole()->id;
-    }
+    private const DEPARTMENT = 'department:id,company_id,department_name,department_code';
 
-    private function checkCompany(Position $position): void
+    public function index(Request $request)
     {
-        abort_unless(
-            $position->department()->where('company_id', $this->companyId())->exists(),
-            404,
-            'Position not found.'
-        );
-    }
+        $filters = $request->validate([
+            'company_id' => ['nullable', 'integer'],
+            'department_id' => ['nullable', 'integer'],
+        ]);
 
-    public function index()
-    {
         $positions = Position::query()
-            ->whereHas('department', fn ($query) => $query->where('company_id', $this->companyId()))
-            ->with('department:id,department_name,department_code')
+            ->when($filters['department_id'] ?? null, fn ($q, $id) => $q->where('department_id', $id))
+            ->when($filters['company_id'] ?? null, fn ($q, $id) => $q
+                ->whereHas('department', fn ($d) => $d->where('company_id', $id)))
+            ->with([self::DEPARTMENT, 'department.company:id,company_name'])
             ->orderBy('position')
             ->get();
 
@@ -41,70 +39,52 @@ class PositionController extends Controller
 
     public function store(Request $request)
     {
-        $data = $request->validate([
-            'department_id' => [
-                'required', 'integer',
-                Rule::exists('departments', 'id')->where('company_id', $this->companyId()),
-            ],
-            'position' => ['required', 'string', 'max:255'],
-            'description' => ['required', 'string'],
-            'status' => ['required', 'boolean'],
-        ]);
-
-        $position = Position::create($data);
-        $position->load('department:id,department_name,department_code');
+        $position = Position::create($this->validated($request));
 
         return response()->json([
             'success' => true,
             'message' => 'Position created successfully.',
-            'data' => $position,
+            'data' => $position->load([self::DEPARTMENT, 'department.company:id,company_name']),
         ], 201);
     }
 
     public function show(Position $position)
     {
-        $this->checkCompany($position);
-        $position->load('department:id,department_name,department_code');
-
         return response()->json([
             'success' => true,
             'message' => 'Position retrieved successfully.',
-            'data' => $position,
+            'data' => $position->load([self::DEPARTMENT, 'department.company:id,company_name']),
         ]);
     }
 
     public function update(Request $request, Position $position)
     {
-        $this->checkCompany($position);
-
-        $data = $request->validate([
-            'department_id' => [
-                'required', 'integer',
-                Rule::exists('departments', 'id')->where('company_id', $this->companyId()),
-            ],
-            'position' => ['required', 'string', 'max:255'],
-            'description' => ['required', 'string'],
-            'status' => ['required', 'boolean'],
-        ]);
-
-        $position->update($data);
-        $position->load('department:id,department_name,department_code');
+        $position->update($this->validated($request));
 
         return response()->json([
             'success' => true,
             'message' => 'Position updated successfully.',
-            'data' => $position,
+            'data' => $position->load([self::DEPARTMENT, 'department.company:id,company_name']),
         ]);
     }
 
     public function destroy(Position $position)
     {
-        $this->checkCompany($position);
         $position->delete();
 
         return response()->json([
             'success' => true,
             'message' => 'Position deleted successfully.',
+        ]);
+    }
+
+    private function validated(Request $request): array
+    {
+        return $request->validate([
+            'department_id' => ['required', 'integer', Rule::exists('departments', 'id')],
+            'position' => ['required', 'string', 'max:255'],
+            'description' => ['required', 'string'],
+            'status' => ['required', 'boolean'],
         ]);
     }
 }

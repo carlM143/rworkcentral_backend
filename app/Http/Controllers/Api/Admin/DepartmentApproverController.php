@@ -86,7 +86,8 @@ class DepartmentApproverController extends Controller
 
     private function checkCompany(Department $department): void
     {
-        abort_unless($department->company_id === Company::query()->sole()->id, 404);
+        // Departments of every company in the system are managed here
+        abort_unless(Company::query()->whereKey($department->company_id)->exists(), 404);
     }
 
     private function isEligible(bool $active, ?User $user): bool

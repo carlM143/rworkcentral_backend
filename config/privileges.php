@@ -114,16 +114,43 @@ return [
             'label' => 'Payroll',
             'icon' => 'wallet',
             'features' => [
-                'payroll_groups' => ['label' => 'Payroll Groups', 'actions' => ['view', 'create', 'edit', 'delete']],
-                'pay_periods' => ['label' => 'Pay Periods', 'actions' => ['view', 'create', 'edit', 'delete']],
+                'payroll_groups' => ['label' => 'Payroll Groups', 'actions' => ['view', 'create', 'edit', 'delete'], 'notes' => 'Create, edit or delete the groups themselves.'],
+                'group_employees' => [
+                    'label' => 'Payroll Group Employees',
+                    'actions' => ['view', 'create', 'delete'],
+                    'notes' => 'View = see who is in a group, Create = assign or move employees, Delete = end or undo an assignment.',
+                ],
+                'pay_periods' => [
+                    'label' => 'Pay Periods',
+                    'actions' => ['view', 'create', 'edit', 'delete', 'export'],
+                    'notes' => 'Edit and Delete apply to draft periods only. Opening a period is Payroll Processing › Open Period.',
+                ],
                 'readiness' => ['label' => 'Payroll Readiness', 'actions' => ['view']],
+                // Payroll run steps. These are feature-specific actions (not the
+                // standard columns): the Roles & Permissions page shows them as
+                // their own labelled checkboxes.
+                'processing' => [
+                    'label' => 'Payroll Processing',
+                    'actions' => ['open', 'generate', 'finalize'],
+                    'notes' => 'Open = open a draft pay period (or move it back to draft). Generate = generate or regenerate payroll for the period. Finalize = lock payroll and close the period.',
+                ],
                 'employee_payroll' => [
                     'label' => 'Employee Payroll',
-                    'actions' => ['view', 'create', 'approve', 'export'],
-                    'notes' => 'Create = generate, Approve = finalize.',
+                    'actions' => ['view'],
+                    'notes' => 'View = open the page and view or print finalized payslips.',
                 ],
-                'history' => ['label' => 'Payroll History', 'actions' => ['view', 'export']],
-                'payslips' => ['label' => 'Payslips', 'actions' => ['view', 'export']],
+                // Feature-specific action, shown as its own labelled checkbox.
+                'payslip_sending' => [
+                    'label' => 'Send Payslips',
+                    'actions' => ['send'],
+                    'notes' => 'Send or resend finalized payslips to employees. Employees are notified.',
+                ],
+                'individual_payroll' => [
+                    'label' => 'Individual Payroll',
+                    'actions' => ['view', 'create'],
+                    'notes' => 'View = open the page and view or print finalized payslips. Create = generate individual payroll and delete its draft records.',
+                ],
+                'history' => ['label' => 'Payroll History', 'actions' => ['view']],
                 'withholding_tax' => ['label' => 'Withholding Tax', 'actions' => ['view', 'edit'], 'notes' => 'BIR tax tables, MWE exemption and taxable allowances.'],
             ],
         ],
@@ -275,6 +302,42 @@ return [
     | Roles & Permissions are never overwritten). Administrator always gets
     | every privilege. Patterns: "module:name", "*" matches any part.
     */
+    /*
+    | Privileges that were replaced. PrivilegeSeeder gives every role that had
+    | the old privilege the new ones, then removes the old privilege.
+    */
+    'replaced' => [
+        'payroll:employee_payroll.create' => ['payroll:processing.open', 'payroll:processing.generate'],
+        'payroll:employee_payroll.approve' => ['payroll:processing.finalize'],
+        // Payroll › Payslips had no page; removed (employee portal Payslips stays).
+        'payroll:payslips.view' => [],
+        'payroll:payslips.export' => [],
+        // Employee Payroll has no export; printing a payslip comes with View.
+        'payroll:employee_payroll.export' => [],
+        // Individual Payroll: deleting drafts comes with Create, printing with View.
+        'payroll:individual_payroll.delete' => [],
+        'payroll:individual_payroll.export' => [],
+        // Payroll History has no export.
+        'payroll:history.export' => [],
+    ],
+
+    /*
+    | New privileges that start out with the roles holding an existing one.
+    | Applied by PrivilegeSeeder only when the new privilege is first created.
+    */
+    'inherits' => [
+        // Individual Payroll used to be opened with Employee Payroll › View.
+        'payroll:individual_payroll.view' => 'payroll:employee_payroll.view',
+        // The Pay Periods CSV export used to come with View.
+        'payroll:pay_periods.export' => 'payroll:pay_periods.view',
+        // Assigning employees used to come with the Payroll Groups privileges.
+        'payroll:group_employees.view' => 'payroll:payroll_groups.view',
+        'payroll:group_employees.create' => 'payroll:payroll_groups.edit',
+        'payroll:group_employees.delete' => 'payroll:payroll_groups.edit',
+        // Generating / deleting individual payroll used to need Payroll Processing › Generate.
+        'payroll:individual_payroll.create' => 'payroll:processing.generate',
+    ],
+
     'defaults' => [
         'Human Resources' => [
             'portal:admin',

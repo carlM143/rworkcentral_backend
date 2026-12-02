@@ -11,7 +11,7 @@ class PayrollPeriodSeeder extends Seeder
 {
     public function run(): void
     {
-        $company = Company::where('company_name', 'R Work Central')->firstOrFail();
+        $company = Company::where('company_name', CompanySeeder::RWEB)->firstOrFail();
         $admin = User::where('email', 'hr@rworkcentral.test')->firstOrFail();
 
         $periods = [

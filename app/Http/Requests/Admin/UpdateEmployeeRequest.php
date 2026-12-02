@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Admin;
 
+use App\Models\Company;
 use App\Models\Department;
+use App\Models\Location;
 use App\Models\Position;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -38,10 +40,13 @@ class UpdateEmployeeRequest extends FormRequest
             // Employment Information
             'employment' => ['sometimes', 'array'],
             'employment.employment_type_id' => ['sometimes', 'required', 'integer', Rule::exists('employment_types', 'id')],
+            // Company → its locations and departments → the department's positions
+            // (the company is not stored on the employment; it comes from the department)
+            'employment.company_id' => ['sometimes', 'required', 'integer', Rule::exists('companies', 'id')],
             'employment.department_id' => ['sometimes', 'required', 'integer', Rule::exists('departments', 'id')],
             'employment.position_id' => ['sometimes', 'required', 'integer', Rule::exists('positions', 'id')],
             'employment.work_schedule_id' => ['nullable', 'integer', Rule::exists('work_schedules', 'id')],
-            'employment.location_id' => ['nullable', 'integer', Rule::exists('locations', 'id')->where('company_id', Department::find($this->input('employment.department_id', $this->route('employee')?->department_id))?->company_id)],
+            'employment.location_id' => ['nullable', 'integer', Rule::exists('locations', 'id')],
             'employment.date_hired' => ['sometimes', 'required', 'date'],
 
             // Salary Setup - Optional
@@ -87,12 +92,39 @@ class UpdateEmployeeRequest extends FormRequest
                     $currentEmployment?->position_id
                 );
 
-                // Validate active department
-                if ($this->filled('employment.department_id')
-                    && ! Department::whereKey($departmentId)->where('status', true)->exists()) {
+                // Company: the one sent, otherwise the company of the (new or current) department
+                $department = Department::find($departmentId);
+                $companyId = (int) $this->input('employment.company_id', $department?->company_id);
+                $companyChanged = $this->filled('employment.company_id');
+
+                if ($companyChanged && ! Company::whereKey($companyId)->where('status', true)->exists()) {
+                    $validator->errors()->add(
+                        'employment.company_id',
+                        'Please select an active company.'
+                    );
+                }
+
+                // Validate active department of the selected company
+                if (($this->filled('employment.department_id') || $companyChanged)
+                    && ! ($department && $department->status && (int) $department->company_id === $companyId)) {
                     $validator->errors()->add(
                         'employment.department_id',
-                        'Please select an active department.'
+                        'Please select an active department of the selected company.'
+                    );
+                }
+
+                // Validate location belongs to the selected company
+                // (when the company changes, the current location must be replaced too)
+                $locationId = $this->exists('employment.location_id')
+                    ? $this->input('employment.location_id')
+                    : $currentEmployment?->location_id;
+
+                if ($locationId !== null
+                    && ($this->exists('employment.location_id') || $companyChanged || $this->filled('employment.department_id'))
+                    && ! Location::whereKey($locationId)->whereHas('companies', fn ($q) => $q->where('companies.id', $companyId))->exists()) {
+                    $validator->errors()->add(
+                        'employment.location_id',
+                        'Please select a location of the selected company.'
                     );
                 }
 

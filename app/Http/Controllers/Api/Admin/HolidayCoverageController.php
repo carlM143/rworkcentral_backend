@@ -31,7 +31,7 @@ class HolidayCoverageController extends Controller
 
         return $request->user()->company_id
             ? Company::query()->findOrFail($request->user()->company_id)
-            : Company::query()->sole();
+            : Company::main();
     }
 
     private function guard(Company $company, Holiday $holiday): void
@@ -182,7 +182,7 @@ class HolidayCoverageController extends Controller
             ->values();
 
         $locations = Location::query()
-            ->where('company_id', $company->id)
+            ->whereHas('companies', fn ($q) => $q->where('companies.id', $company->id))
             ->where('status', true)
             ->orderBy('location_name')
             ->get(['id', 'location_name']);
@@ -210,7 +210,9 @@ class HolidayCoverageController extends Controller
 
     // PUT /api/admin/holidays/{holiday}/coverage
     // Body: { employee_coverage: "all"|"only", employee_ids: [] }
-    
+    // "only" with an empty list is allowed: nobody is paid for this holiday
+    // (e.g. a holiday with no duty and no pay at a location).
+
     public function update(Request $request, Holiday $holiday): JsonResponse
     {
         $company = $this->company($request);
@@ -232,15 +234,6 @@ class HolidayCoverageController extends Controller
                 'exists:employees,id',
             ],
         ]);
-
-        if (
-            $data['employee_coverage'] === 'only'
-            && empty($data['employee_ids'])
-        ) {
-            throw ValidationException::withMessages([
-                'employee_ids' => 'Select at least one employee, or choose Everyone.',
-            ]);
-        }
 
         $employeeIds = $data['employee_ids'];
 

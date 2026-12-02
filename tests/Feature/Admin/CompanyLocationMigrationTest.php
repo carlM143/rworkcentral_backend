@@ -27,7 +27,8 @@ class CompanyLocationMigrationTest extends TestCase
 
         $this->assertFalse(Schema::hasColumn('companies', 'location'));
         $this->assertDatabaseCount('locations', 2);
-        $this->assertDatabaseHas('locations', ['company_id' => $company->id, 'location_name' => 'Metro Manila, Philippines', 'city' => 'Manila']);
+        $this->assertDatabaseHas('locations', ['location_name' => 'Metro Manila, Philippines', 'city' => 'Manila']);
+        $this->assertSame(2, $company->locations()->count());
         $this->assertDatabaseHas('locations', ['id' => $branch->id, 'city' => 'Davao City']);
     }
 }

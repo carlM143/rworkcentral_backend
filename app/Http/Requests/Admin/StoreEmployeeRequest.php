@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\Admin;
 
+use App\Models\Company;
 use App\Models\Department;
+use App\Models\Location;
 use App\Models\Position;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -38,10 +40,13 @@ class StoreEmployeeRequest extends FormRequest
             // Employment Information
             'employment' => ['required', 'array'],
             'employment.employment_type_id' => ['required', 'integer', Rule::exists('employment_types', 'id')],
+            // Company → its locations and departments → the department's positions
+            // (the company is not stored on the employment; it comes from the department)
+            'employment.company_id' => ['required', 'integer', Rule::exists('companies', 'id')],
             'employment.department_id' => ['required', 'integer', Rule::exists('departments', 'id')],
             'employment.position_id' => ['required', 'integer', Rule::exists('positions', 'id')],
             'employment.work_schedule_id' => ['nullable', 'integer', Rule::exists('work_schedules', 'id')],
-            'employment.location_id' => ['nullable', 'integer', Rule::exists('locations', 'id')->where('company_id', Department::find($this->input('employment.department_id'))?->company_id)],
+            'employment.location_id' => ['nullable', 'integer', Rule::exists('locations', 'id')],
             'employment.date_hired' => ['required', 'date'],
 
             // Government Requirements - Optional
@@ -86,14 +91,32 @@ class StoreEmployeeRequest extends FormRequest
                     return;
                 }
 
+                $companyId = (int) $this->input('employment.company_id');
                 $departmentId = (int) $this->input('employment.department_id');
                 $positionId = (int) $this->input('employment.position_id');
+                $locationId = $this->input('employment.location_id');
 
-                // Validate active Department
-                if (! Department::whereKey($departmentId)->where('status', true)->exists()) {
+                // Validate active Company
+                if (! Company::whereKey($companyId)->where('status', true)->exists()) {
+                    $validator->errors()->add(
+                        'employment.company_id',
+                        'Please select an active company.'
+                    );
+                }
+
+                // Validate active Department of the selected Company
+                if (! Department::whereKey($departmentId)->where('company_id', $companyId)->where('status', true)->exists()) {
                     $validator->errors()->add(
                         'employment.department_id',
-                        'Please select an active department.'
+                        'Please select an active department of the selected company.'
+                    );
+                }
+
+                // Validate Location belongs to the selected Company
+                if ($locationId !== null && ! Location::whereKey($locationId)->whereHas('companies', fn ($q) => $q->where('companies.id', $companyId))->exists()) {
+                    $validator->errors()->add(
+                        'employment.location_id',
+                        'Please select a location of the selected company.'
                     );
                 }
 

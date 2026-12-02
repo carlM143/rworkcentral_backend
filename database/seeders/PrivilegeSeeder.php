@@ -41,6 +41,9 @@ class PrivilegeSeeder extends Seeder
             }
         }
 
+        $this->moveReplacedPrivileges($ids);
+        $this->inheritNewPrivileges($ids, $created);
+
         foreach (Role::query()->with('privileges:id,module')->get() as $role) {
             if (PrivilegeCatalog::isAdminRole($role->name)) {
                 $role->privileges()->syncWithoutDetaching(array_values($ids));
@@ -80,6 +83,56 @@ class PrivilegeSeeder extends Seeder
                 ->all();
 
             $role->privileges()->syncWithoutDetaching($defaults);
+        }
+    }
+
+    /**
+     * config('privileges.inherits'): a privilege created by this run is given
+     * to every role that already has the privilege it inherits from.
+     *
+     * @param  array<string, int>  $ids      "module:name" => id of current privileges
+     * @param  array<string, int>  $created  privileges created by this run
+     */
+    private function inheritNewPrivileges(array $ids, array $created): void
+    {
+        foreach (config('privileges.inherits', []) as $new => $from) {
+            if (! isset($created[$new]) || ! isset($ids[$from])) {
+                continue;
+            }
+
+            $source = Privilege::query()->find($ids[$from]);
+
+            foreach ($source?->roles()->get() ?? [] as $role) {
+                $role->privileges()->syncWithoutDetaching([$created[$new]]);
+            }
+        }
+    }
+
+    /**
+     * config('privileges.replaced'): roles that had an old privilege get its
+     * replacements, then the old privilege is deleted.
+     *
+     * @param  array<string, int>  $ids  "module:name" => id of current privileges
+     */
+    private function moveReplacedPrivileges(array $ids): void
+    {
+        foreach (config('privileges.replaced', []) as $old => $replacements) {
+            [$module, $name] = explode(':', $old, 2);
+
+            $privilege = Privilege::query()->where('module', $module)->where('name', $name)->first();
+
+            if (! $privilege || isset($ids[$old])) {
+                continue; // already moved, or still in use
+            }
+
+            $newIds = collect($replacements)->map(fn ($key) => $ids[$key] ?? null)->filter()->values()->all();
+
+            foreach ($privilege->roles()->get() as $role) {
+                $role->privileges()->syncWithoutDetaching($newIds);
+            }
+
+            $privilege->roles()->detach();
+            $privilege->delete();
         }
     }
 }

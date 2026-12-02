@@ -16,7 +16,8 @@ return new class extends Migration
         DB::transaction(function () {
             foreach (DB::table('companies')->get() as $company) {
                 $name = trim($company->location ?? '');
-                if ($name === '' || DB::table('locations')->where('company_id', $company->id)->where('location_name', $name)->exists()) {
+
+                if ($name === '') {
                     continue;
                 }
 
@@ -26,12 +27,24 @@ return new class extends Migration
                     throw new RuntimeException("Create a location with a city for company {$company->id}: {$name} before migrating.");
                 }
 
-                DB::table('locations')->insert([
-                    'company_id' => $company->id,
+                $locationId = DB::table('locations')
+                    ->where('location_name', $name)
+                    ->where('city', 'Manila')
+                    ->value('id');
+
+                $locationId ??= DB::table('locations')->insertGetId([
                     'location_name' => $name,
                     'city' => 'Manila',
                     'province' => null,
                     'status' => true,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+                // Link the location to the company (locations are independent)
+                DB::table('company_location')->insertOrIgnore([
+                    'company_id' => $company->id,
+                    'location_id' => $locationId,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);

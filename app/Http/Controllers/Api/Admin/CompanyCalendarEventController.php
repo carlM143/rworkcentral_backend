@@ -32,7 +32,7 @@ class CompanyCalendarEventController extends Controller
             'description' => ['nullable', 'string', 'max:5000'],
             'applies_to' => ['required', Rule::in(['all_locations', 'specific_locations'])],
             'location_ids' => ['required_if:applies_to,specific_locations', 'array'],
-            'location_ids.*' => ['integer', 'distinct', Rule::exists('locations', 'id')->where('company_id', $company->id)],
+            'location_ids.*' => ['integer', 'distinct', Rule::exists('company_location', 'location_id')->where('company_id', $company->id)],
         ]);
         $created = ! $event->exists;
         DB::transaction(function () use ($event, $data, $company, $request) {

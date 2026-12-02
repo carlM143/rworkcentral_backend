@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Company;
 use App\Models\PayrollPeriod;
+use App\Models\PayrollPeriodActivity;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -28,7 +29,7 @@ class PayrollPeriodController extends Controller
         }
 
         // RWorkCentral is currently a single-company HRIS.
-        return (int) Company::query()->sole()->id;
+        return Company::mainId();
     }
 
     private function authorizePeriod(Request $request, PayrollPeriod $payrollPeriod): void
@@ -80,6 +81,8 @@ class PayrollPeriodController extends Controller
             'cutoff_end' => $period->cutoff_end?->format('Y-m-d'),
             'payment_date' => $period->payment_date?->format('Y-m-d'),
             'status' => $period->status,
+            // Who created, opened, generated and finalized the period (latest of each)
+            'accountability' => $period->accountability(),
         ];
     }
 
@@ -90,6 +93,7 @@ class PayrollPeriodController extends Controller
             ->where('company_id', $this->companyId($request))
             ->orderByDesc('pay_period_start')
             ->orderByDesc('id')
+            ->with(['user:id,name', 'openedBy:id,name', 'generatedBy:id,name', 'finalizedBy:id,name'])
             ->get()
             ->map(fn (PayrollPeriod $period) => $this->format($period));
 
@@ -114,6 +118,8 @@ class PayrollPeriodController extends Controller
             'status' => 'draft',
         ]);
 
+        $payrollPeriod->recordActivity('created', $request->user());
+
         return response()->json([
             'success' => true,
             'message' => 'Payroll period created successfully.',
@@ -133,6 +139,37 @@ class PayrollPeriodController extends Controller
         ]);
     }
 
+    // GET /api/admin/payroll-periods/{payrollPeriod}/activity
+    // Full history of the period's payroll steps, newest first.
+    public function activity(Request $request, PayrollPeriod $payrollPeriod): JsonResponse
+    {
+        $this->authorizePeriod($request, $payrollPeriod);
+
+        $rows = $payrollPeriod->activities()
+            ->with('user:id,name')
+            ->get()
+            ->map(fn (PayrollPeriodActivity $activity) => [
+                'id' => $activity->id,
+                'action' => $activity->action,
+                'label' => PayrollPeriodActivity::LABELS[$activity->action] ?? $activity->action,
+                // Current name if the user still exists, otherwise the name saved at the time
+                'user' => $activity->user_id || $activity->user_name
+                    ? ['id' => $activity->user_id, 'name' => $activity->user?->name ?? $activity->user_name]
+                    : null,
+                'details' => $activity->details,
+                'at' => $activity->created_at?->toIso8601String(),
+            ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Payroll period activity retrieved successfully.',
+            'data' => [
+                'accountability' => $payrollPeriod->accountability(),
+                'activities' => $rows,
+            ],
+        ]);
+    }
+
     // PUT/PATCH /api/admin/payroll-periods/{payrollPeriod}
     public function update(Request $request, PayrollPeriod $payrollPeriod): JsonResponse
     {
@@ -149,7 +186,13 @@ class PayrollPeriodController extends Controller
             $this->messages()
         );
 
-        $payrollPeriod->update($data);
+        $payrollPeriod->fill($data);
+        $changed = array_keys($payrollPeriod->getDirty());
+        $payrollPeriod->save();
+
+        if ($changed) {
+            $payrollPeriod->recordActivity('edited', $request->user(), ['fields' => $changed]);
+        }
 
         return response()->json([
             'success' => true,
@@ -170,6 +213,16 @@ class PayrollPeriodController extends Controller
         $current = strtolower((string) $payrollPeriod->status);
         $next = $data['status'];
 
+        // Moving to "processing" is part of generating; opening or moving back is "open".
+        $privilege = $next === 'processing' ? 'processing.generate' : 'processing.open';
+        abort_unless(
+            $request->user()?->hasPrivilege('payroll', $privilege),
+            403,
+            $next === 'processing'
+                ? 'You do not have permission to generate payroll.'
+                : 'You do not have permission to open payroll periods.',
+        );
+
         if (!in_array($next, self::STATUS_FLOW[$current] ?? [], true)) {
             throw ValidationException::withMessages([
                 'status' => "A {$current} payroll period cannot be changed to {$next}.",
@@ -183,6 +236,13 @@ class PayrollPeriodController extends Controller
         }
 
         $payrollPeriod->update(['status' => $next]);
+
+        $payrollPeriod->recordActivity(match (true) {
+            $current === 'draft' && $next === 'open' => 'opened',
+            $next === 'draft' => 'back_to_draft',
+            $current === 'processing' && $next === 'open' => 'reopened',
+            default => 'status_changed',
+        }, $request->user(), ['from' => $current, 'to' => $next]);
 
         return response()->json([
             'success' => true,

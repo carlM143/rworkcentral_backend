@@ -25,7 +25,7 @@ class WorkCalendarController extends Controller
         $company = Company::firstOrFail();
         $data = $request->validate([
             'year' => ['required', 'integer', 'min:1900', 'max:9999'],
-            'location_id' => ['nullable', 'integer', Rule::exists('locations', 'id')->where('company_id', $company->id)],
+            'location_id' => ['nullable', 'integer', Rule::exists('company_location', 'location_id')->where('company_id', $company->id)],
         ]);
         $holidays = Holiday::with(['locations', 'holidayType', 'coveredEmployees:id', 'holidayDates'])->where('company_id', $company->id)->where('status', true)
             ->where(fn ($q) => $q->whereYear('holiday_date', $data['year'])->orWhereHas('holidayDates', fn ($dq) => $dq->whereYear('holiday_date', $data['year'])))
@@ -40,7 +40,7 @@ class WorkCalendarController extends Controller
         $data = $request->validate([
             'start' => ['required', 'date_format:Y-m-d'],
             'end' => ['required', 'date_format:Y-m-d', 'after_or_equal:start'],
-            'location_id' => ['nullable', 'integer', Rule::exists('locations', 'id')->where('company_id', $company->id)],
+            'location_id' => ['nullable', 'integer', Rule::exists('company_location', 'location_id')->where('company_id', $company->id)],
         ]);
         if (\Carbon\Carbon::parse($data['start'])->diffInDays($data['end']) > 62) {
             throw \Illuminate\Validation\ValidationException::withMessages(['end' => 'Select a range of at most 62 days.']);
@@ -188,7 +188,7 @@ class WorkCalendarController extends Controller
             'is_working_day' => ['required', 'boolean'],
             'applies_to' => ['required', Rule::in(['all_locations', 'specific_locations'])],
             'location_ids' => ['required_if:applies_to,specific_locations', 'array'],
-            'location_ids.*' => ['integer', 'distinct', Rule::exists('locations', 'id')->where('company_id', $company->id)],
+            'location_ids.*' => ['integer', 'distinct', Rule::exists('company_location', 'location_id')->where('company_id', $company->id)],
         ]);
         $endDate = $data['end_date'] ?? $data['holiday_date'];
         if (\Carbon\Carbon::parse($data['holiday_date'])->diffInDays($endDate) > 62) {
@@ -233,7 +233,7 @@ class WorkCalendarController extends Controller
             'year' => ['required', 'integer', 'min:1900', 'max:9999'],
             'applies_to' => ['required', Rule::in(['all_locations', 'specific_locations'])],
             'location_ids' => ['required_if:applies_to,specific_locations', 'array'],
-            'location_ids.*' => ['integer', 'distinct', Rule::exists('locations', 'id')->where('company_id', $company->id)],
+            'location_ids.*' => ['integer', 'distinct', Rule::exists('company_location', 'location_id')->where('company_id', $company->id)],
             'holidays' => ['required', 'array', 'min:1', 'max:100'],
             'holidays.*.holiday_name' => ['required', 'string', 'max:255'],
             'holidays.*.holiday_date' => ['required', 'date_format:Y-m-d'],
@@ -261,7 +261,11 @@ class WorkCalendarController extends Controller
         $created = 0;
         $skipped = [];
 
-        DB::transaction(function () use ($request, $company, $data, &$created, &$skipped) {
+        // National holidays (Regular, Special) apply to every location by law;
+        // the chosen coverage only applies to Company and Local holidays.
+        $nationalTypeIds = $allowedTypes->only(['REGULAR', 'SPECIAL'])->map(fn ($id) => (int) $id)->values()->all();
+
+        DB::transaction(function () use ($request, $company, $data, $nationalTypeIds, &$created, &$skipped) {
             foreach ($data['holidays'] as $item) {
                 $exists = Holiday::where('company_id', $company->id)
                     ->where('status', true)
@@ -274,6 +278,10 @@ class WorkCalendarController extends Controller
                     continue;
                 }
 
+                $appliesTo = in_array((int) $item['holiday_type_id'], $nationalTypeIds, true)
+                    ? 'all_locations'
+                    : $data['applies_to'];
+
                 $holiday = Holiday::create([
                     'company_id' => $company->id,
                     'user_id' => $request->user()->id,
@@ -281,9 +289,9 @@ class WorkCalendarController extends Controller
                     'holiday_date' => $item['holiday_date'],
                     'holiday_type_id' => $item['holiday_type_id'],
                     'is_working_day' => $item['is_working_day'],
-                    'applies_to' => $data['applies_to'],
+                    'applies_to' => $appliesTo,
                 ]);
-                $holiday->locations()->sync($data['applies_to'] === 'specific_locations' ? $data['location_ids'] : []);
+                $holiday->locations()->sync($appliesTo === 'specific_locations' ? $data['location_ids'] : []);
 
                 foreach (CarbonPeriod::create($item['holiday_date'], $item['end_date'] ?? $item['holiday_date']) as $date) {
                     $holiday->holidayDates()->create(['holiday_date' => $date->format('Y-m-d')]);

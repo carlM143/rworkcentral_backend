@@ -61,18 +61,6 @@ class SalarySetupSeeder extends Seeder
                 ]
             );
 
-            // Test case: this employee has NO bank details, so payroll skips them
-            // ("Bank details are incomplete.") and Payroll Readiness shows a warning.
-            if ($empId === self::NO_BANK_EMP_ID) {
-                $setup->update([
-                    'bank_name' => null,
-                    'account_name' => null,
-                    'account_number' => null,
-                ]);
-
-                continue;
-            }
-
             // Sample bank details, only for the fields that are still empty
             $bank = $this->sampleBank($employee, $empId);
             $missing = array_filter(
@@ -97,9 +85,6 @@ class SalarySetupSeeder extends Seeder
             'account_number' => '00100000' . str_pad((string) $empId, 4, '0', STR_PAD_LEFT),
         ];
     }
-
-    /** Employee left WITHOUT bank details to test skipping (Evangelio, Charles). */
-    private const NO_BANK_EMP_ID = 1019;
 
     /** Sample banks used for the placeholder bank details. */
     private const BANKS = ['BDO Unibank', 'BPI', 'Metrobank', 'Landbank', 'UnionBank'];

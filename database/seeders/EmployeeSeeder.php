@@ -39,21 +39,15 @@ class EmployeeSeeder extends Seeder
     private const EMAIL_DOMAIN = 'rworkcentral.test';
     private const EMPLOYEE_ROLE = 'Employee';
 
-    /** Work locations from the RBDB list, with their minimum wage region. */
-    private const LOCATIONS = [
-        'DAVAO-HO' => ['city' => 'Davao City', 'province' => 'Davao del Sur', 'region_code' => 'XI'],
-        'PASIG' => ['city' => 'Pasig City', 'province' => 'Metro Manila', 'region_code' => 'NCR'],
-    ];
-
     public function run(): void
     {
-        $company = Company::where('company_name', 'R Work Central')->firstOrFail();
+        $company = Company::where('company_name', CompanySeeder::RWEB)->firstOrFail();
         $defaultSchedule = WorkSchedule::where('schedule_code', 'WS-001')->first();
         $employeeRoleId = $this->employeeRoleId();
         $monthlyTypeId = SalaryType::where('type_name', 'Monthly')->value('id');
 
-        $locations = collect(self::LOCATIONS)
-            ->mapWithKeys(fn ($details, $name) => [$name => $this->ensureLocation($company, $name, $details)]);
+        // Work locations come from LocationSeeder (Elrio, Pasig)
+        $locations = $company->locations()->get()->keyBy('location_name');
 
         foreach ($this->employees() as $item) {
             DB::transaction(function () use ($item, $company, $defaultSchedule, $employeeRoleId, $locations, $monthlyTypeId) {
@@ -61,7 +55,9 @@ class EmployeeSeeder extends Seeder
                     ->where('department_code', $item['department_code'])
                     ->firstOrFail();
 
-                $position = Position::where('department_id', $department->id)
+                // A position can be from another department of the company (e.g. Operation staff
+                // holding a Digital Marketing position), so look it up company-wide.
+                $position = Position::whereHas('department', fn ($q) => $q->where('company_id', $company->id))
                     ->where('position', $item['position'])
                     ->firstOrFail();
 
@@ -206,42 +202,6 @@ class EmployeeSeeder extends Seeder
         return Role::where($column, self::EMPLOYEE_ROLE)->value('id');
     }
 
-    private function ensureLocation(Company $company, string $name, array $details): Location
-    {
-        $table = (new Location())->getTable();
-        $hasCompany = Schema::hasColumn($table, 'company_id');
-
-        $query = Location::where('location_name', $name);
-
-        if ($hasCompany) {
-            $query->where('company_id', $company->id);
-        }
-
-        $location = $query->first() ?? new Location(['location_name' => $name]);
-
-        $location->fill([
-            'city' => $details['city'],
-            'province' => $details['province'],
-            'status' => true,
-        ]);
-
-        if ($hasCompany) {
-            $location->forceFill(['company_id' => $company->id]);
-        }
-
-        // Minimum wage region (Compensation › Regional Rates)
-        if (Schema::hasColumn($table, 'region_code')) {
-            $location->forceFill([
-                'region_code' => $details['region_code'],
-                'wage_classification' => 'non_agriculture',
-            ]);
-        }
-
-        $location->save();
-
-        return $location;
-    }
-
     private function employees(): array
     {
         return [
@@ -253,10 +213,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => 'Jr.',
                 'birthday' => '2003-01-28',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Web Developer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2026-04-25',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09202415379',
@@ -269,10 +229,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '1997-09-14',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWEB',
+                'department_code' => 'ECT',
                 'position' => 'General Manager',
                 'rank' => 'Executive',
-                'location' => 'PASIG',
+                'location' => 'Pasig',
                 'date_hired' => '2019-07-16',
                 'date_of_latest_appointment' => '2026-09-26',
                 'mobile' => '09151016998',
@@ -285,10 +245,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '1995-03-31',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'DM',
                 'position' => 'Asst. Graphic Designer Supervisor',
                 'rank' => 'Supervisory',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2023-06-26',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09773157341',
@@ -301,10 +261,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2000-07-16',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Operations Supervisor',
                 'rank' => 'Supervisory',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2023-11-15',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09070101032',
@@ -317,10 +277,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2001-02-01',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
-                'position' => 'Operations Supervisor',
+                'department_code' => 'DM',
+                'position' => 'Supervisor',
                 'rank' => 'Supervisory',
-                'location' => 'PASIG',
+                'location' => 'Pasig',
                 'date_hired' => '2023-12-04',
                 'date_of_latest_appointment' => '2026-09-26',
                 'mobile' => '09706059087',
@@ -333,10 +293,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2001-11-06',
                 'employment_type' => 'Regular',
-                'department_code' => 'OPR',
+                'department_code' => 'OPS',
                 'position' => 'UI/UX & System Designer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2024-06-10',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09773546170',
@@ -349,10 +309,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2001-10-10',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Senior Technical Lead',
                 'rank' => 'Supervisory',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2024-06-10',
                 'date_of_latest_appointment' => '2026-09-30',
                 'mobile' => '09662457483',
@@ -365,10 +325,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2001-08-30',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'DM',
                 'position' => 'Content Writer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'PASIG',
+                'location' => 'Pasig',
                 'date_hired' => '2025-02-03',
                 'date_of_latest_appointment' => '2026-09-26',
                 'mobile' => '09560957375',
@@ -381,10 +341,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2002-05-26',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'SM',
                 'position' => 'Asst. Sales Supervisor',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2025-05-14',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09124824257',
@@ -397,10 +357,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2003-10-10',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'UI/UX Designer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2025-10-07',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09507541450',
@@ -413,10 +373,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2002-10-23',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Asst. Supervisor - Web Dev',
                 'rank' => 'Supervisory',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2025-09-18',
                 'date_of_latest_appointment' => '2026-09-30',
                 'mobile' => '09453426009',
@@ -429,10 +389,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => 'Jr.',
                 'birthday' => '2003-09-12',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'DM',
                 'position' => 'Graphic Designer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2025-09-18',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09087337926',
@@ -448,7 +408,7 @@ class EmployeeSeeder extends Seeder
                 'department_code' => 'FAD',
                 'position' => 'Senior Accounting Staff',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2025-09-29',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09772994005',
@@ -461,10 +421,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '1994-10-08',
                 'employment_type' => 'Probationary',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Systems Developer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2026-08-23',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09854586073',
@@ -477,10 +437,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => 'Jr.',
                 'birthday' => '2003-04-13',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Junior Technical Lead',
                 'rank' => 'Supervisory',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2026-03-09',
                 'date_of_latest_appointment' => '2026-09-30',
                 'mobile' => '0967406638',
@@ -493,10 +453,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2002-09-04',
                 'employment_type' => 'Regular',
-                'department_code' => 'RWS',
+                'department_code' => 'DM',
                 'position' => 'Graphic Designer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2026-01-06',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09663380831',
@@ -509,10 +469,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2002-09-20',
                 'employment_type' => 'Probationary',
-                'department_code' => 'RWS',
+                'department_code' => 'DM',
                 'position' => 'Content Writer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2026-05-13',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09630705893',
@@ -525,10 +485,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => null,
                 'birthday' => '2000-04-17',
                 'employment_type' => 'Probationary',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Project Manager',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2026-08-03',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09913696376',
@@ -541,10 +501,10 @@ class EmployeeSeeder extends Seeder
                 'suffix' => 'Jr.',
                 'birthday' => '2004-02-07',
                 'employment_type' => 'Probationary',
-                'department_code' => 'RWS',
+                'department_code' => 'OPS',
                 'position' => 'Full Stack Developer',
                 'rank' => 'Staff/Rank & File',
-                'location' => 'DAVAO-HO',
+                'location' => 'Elrio',
                 'date_hired' => '2026-09-07',
                 'date_of_latest_appointment' => '2026-09-01',
                 'mobile' => '09071774381',

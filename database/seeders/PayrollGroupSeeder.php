@@ -13,8 +13,8 @@ class PayrollGroupSeeder extends Seeder
     public function run(): void
     {
         $groups = [
-            'Regular Employees Group',
-            'Management',
+            'Elrio Group',
+            'Pasig Group',
         ];
 
         foreach ($groups as $group) {

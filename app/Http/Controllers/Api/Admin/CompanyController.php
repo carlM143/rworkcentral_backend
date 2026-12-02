@@ -4,9 +4,11 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Company;
+use App\Models\Location;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\Rule;
 
 class CompanyController extends Controller
@@ -65,7 +67,8 @@ class CompanyController extends Controller
 
     public function current(): JsonResponse
     {
-        $company = Company::query()->first();
+        // The main (first) company, used by screens that are not company-aware yet
+        $company = Company::query()->orderBy('id')->first();
 
         if (!$company) {
             return response()->json([
@@ -81,21 +84,51 @@ class CompanyController extends Controller
         ]);
     }
 
+    /**
+     * GET /api/admin/companies/location-options
+     * Active locations for the multi-select on the Create / Edit Company form (send their ids in location_ids).
+     */
+    public function locationOptions(): JsonResponse
+    {
+        $options = Location::query()
+            ->where('status', true)
+            ->orderBy('location_name')
+            ->get(['id', 'location_name', 'city', 'province'])
+            ->map(fn (Location $l) => [
+                'id' => $l->id,
+                'location_name' => $l->location_name,
+                'city' => $l->city,
+                'province' => $l->province,
+                'label' => $l->location_name . ' (' . $l->city . ')',
+            ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Location options retrieved successfully.',
+            'data' => $options,
+        ]);
+    }
+
+    // POST /api/admin/companies  { company_name, location_ids: [..], status }
     public function store(Request $request): JsonResponse
     {
-        if (Company::query()->exists()) {
-            return response()->json(['success' => false, 'message' => 'Only one company is allowed. Add locations to the existing company instead.'], 409);
-        }
+        // The system (mother company) can hold several companies; departments pick one of them.
+        // Locations are independent (Admin › Locations); the company is linked to the selected ones.
         $validated = $request->validate([
             'company_name' => ['required', 'string', 'max:255', 'unique:companies,company_name'],
             ...$this->locationRules(),
             'status' => ['nullable', 'boolean'],
-        ]);
+        ], $this->locationMessages());
 
         $company = DB::transaction(function () use ($request, $validated) {
-            $attributes = ['admin_id' => $request->user()->id, 'company_name' => $validated['company_name'], 'status' => $validated['status'] ?? true];
-            $company = Company::create($attributes);
-            $company->locations()->createMany($validated['locations']);
+            $company = Company::create([
+                'admin_id' => $request->user()->id,
+                'company_name' => $validated['company_name'],
+                'status' => $validated['status'] ?? true,
+            ]);
+
+            $company->locations()->sync($validated['location_ids']);
+
             return $company;
         });
 
@@ -115,6 +148,7 @@ class CompanyController extends Controller
         ]);
     }
 
+    // PUT /api/admin/companies/{company}  { company_name, location_ids: [..] (optional: replaces the links), status }
     public function update(Request $request, Company $company): JsonResponse
     {
         $validated = $request->validate([
@@ -126,21 +160,38 @@ class CompanyController extends Controller
             ],
             ...$this->locationRules(false),
             'status' => ['nullable', 'boolean'],
-        ]);
+        ], $this->locationMessages());
+
+        if (array_key_exists('location_ids', $validated)) {
+            $unlinked = $company->locations()
+                ->whereNotIn('locations.id', $validated['location_ids'])
+                ->get();
+
+            // Employees of this company still assigned to a location being unlinked
+            $inUse = $unlinked->filter(fn (Location $location) => $location->employments()
+                ->whereIn('department_id', $company->departments()->select('id'))
+                ->exists());
+
+            if ($inUse->isNotEmpty()) {
+                $message = 'Cannot remove ' . $inUse->pluck('location_name')->join(', ', ' and ')
+                    . ' because employees of this company are still assigned to it.';
+
+                return response()->json([
+                    'success' => false,
+                    'message' => $message,
+                    'errors' => ['location_ids' => [$message]],
+                ], 422);
+            }
+        }
 
         DB::transaction(function () use ($company, $validated) {
-            $company->update(['company_name' => $validated['company_name'], 'status' => $validated['status'] ?? $company->status]);
-            foreach ($validated['locations'] ?? [] as $locData) {
-                $attributes = [
-                    'location_name' => $locData['location_name'],
-                    'city' => $locData['city'],
-                    'province' => $locData['province'] ?? null,
-                ];
-                if (! empty($locData['id'])) {
-                    $company->locations()->whereKey($locData['id'])->update($attributes);
-                } else {
-                    $company->locations()->create($attributes);
-                }
+            $company->update([
+                'company_name' => $validated['company_name'],
+                'status' => $validated['status'] ?? $company->status,
+            ]);
+
+            if (array_key_exists('location_ids', $validated)) {
+                $company->locations()->sync($validated['location_ids']);
             }
         });
 
@@ -154,18 +205,21 @@ class CompanyController extends Controller
     public function destroy(Company $company): JsonResponse
     {
         if (
-            $company->locations()->exists() ||
             $company->departments()->exists() ||
             $company->payrollPeriods()->exists() ||
             $company->contributionDeductionSettings()->exists()
         ) {
             return response()->json([
                 'success' => false,
-                'message' => 'Cannot delete this company because it has locations, departments, payroll periods, or contribution settings associated with it.',
+                'message' => 'Cannot delete this company because it has departments, payroll periods, or contribution settings associated with it.',
             ], 409);
         }
 
-        $company->delete();
+        // Locations are independent: only the links are removed
+        DB::transaction(function () use ($company) {
+            $company->locations()->detach();
+            $company->delete();
+        });
 
         return response()->json([
             'success' => true,
@@ -175,41 +229,17 @@ class CompanyController extends Controller
 
     private function locationRules(bool $required = true): array
     {
-        $companyId = request()->route('company')?->id;
-
         return [
-            'locations' => [$required ? 'required' : 'sometimes', 'array', ...($required ? ['min:1'] : [])],
-            'locations.*.id' => [
-                'nullable',
-                'integer',
-                ...($companyId ? [Rule::exists('locations', 'id')->where('company_id', $companyId)] : []),
-            ],
-            'locations.*.location_name' => [
-                'required',
-                'string',
-                'max:255',
-                'distinct',
-                function (string $attribute, mixed $value, \Closure $fail) use ($companyId) {
-                    if (! $companyId) {
-                        return;
-                    }
-                    preg_match('/^locations\.(\d+)\.location_name$/', $attribute, $matches);
-                    $index = $matches[1] ?? null;
-                    $locationId = $index !== null ? request()->input("locations.{$index}.id") : null;
+            'location_ids' => [$required ? 'required' : 'sometimes', 'array', 'min:1'],
+            'location_ids.*' => ['integer', 'distinct', Rule::exists('locations', 'id')],
+        ];
+    }
 
-                    $exists = \App\Models\Location::query()
-                        ->where('company_id', $companyId)
-                        ->where('location_name', $value)
-                        ->when($locationId, fn ($q) => $q->where('id', '!=', (int) $locationId))
-                        ->exists();
-
-                    if ($exists) {
-                        $fail('The location name has already been taken.');
-                    }
-                },
-            ],
-            'locations.*.city' => ['required', 'string', 'max:255'],
-            'locations.*.province' => ['nullable', 'string', 'max:255'],
+    private function locationMessages(): array
+    {
+        return [
+            'location_ids.required' => 'Select at least one location.',
+            'location_ids.min' => 'Select at least one location.',
         ];
     }
 }

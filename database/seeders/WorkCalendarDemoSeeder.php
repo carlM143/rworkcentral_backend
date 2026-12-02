@@ -29,7 +29,7 @@ class WorkCalendarDemoSeeder extends Seeder
     {
         DB::transaction(function () {
             $company = Company::firstOrFail();
-            $locations = $company->locations()->orderBy('id')->get();
+            $locations = $company->locations()->orderBy('locations.id')->get();
             if ($locations->isEmpty()) {
                 throw new \RuntimeException('Create company locations before seeding the calendar demo.');
             }

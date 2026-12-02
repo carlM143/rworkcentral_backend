@@ -25,7 +25,7 @@ class EmployeePayrollController extends Controller
             return (int) $request->user()->company_id;
         }
 
-        return (int) Company::query()->sole()->id;
+        return Company::mainId();
     }
 
     private function payslipNo(Payroll $payroll, PayrollPeriod $period): string

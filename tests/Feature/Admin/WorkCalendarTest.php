@@ -152,7 +152,10 @@ class WorkCalendarTest extends TestCase
 
         $coverageUrl = "/api/admin/work-calendar/holidays/{$all->id}/coverage";
         $this->getJson($coverageUrl)->assertOk()->assertJsonPath('data.holiday.employee_coverage', 'all');
-        $this->putJson($coverageUrl, ['employee_coverage' => 'only', 'employee_ids' => []])->assertUnprocessable();
+        // "only" with nobody selected is allowed: no one is paid for this holiday
+        $this->putJson($coverageUrl, ['employee_coverage' => 'only', 'employee_ids' => []])->assertOk();
+        $this->assertDatabaseHas('holidays', ['id' => $all->id, 'employee_coverage' => 'only']);
+        $this->assertDatabaseMissing('holiday_employee_coverage', ['holiday_id' => $all->id]);
         $this->putJson($coverageUrl, ['employee_coverage' => 'only', 'employee_ids' => [$employee->id]])->assertOk();
         $this->getJson('/api/employee/calendar?start=2026-11-01&end=2026-11-30')->assertOk()->assertJsonFragment(['title' => 'Company Holiday']);
         Sanctum::actingAs($otherUser);

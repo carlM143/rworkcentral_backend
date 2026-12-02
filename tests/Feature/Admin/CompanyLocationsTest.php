@@ -3,109 +3,93 @@
 namespace Tests\Feature\Admin;
 
 use App\Models\Company;
+use App\Models\Department;
+use App\Models\Employee;
+use App\Models\EmploymentType;
+use App\Models\Location;
+use App\Models\Position;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
+/**
+ * Locations are independent; companies are linked to them with location_ids.
+ */
 class CompanyLocationsTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_company_can_have_multiple_locations_but_no_second_company(): void
+    public function test_companies_link_to_shared_locations(): void
     {
         Sanctum::actingAs(User::factory()->create());
-        $response = $this->postJson('/api/admin/companies', [
-            'company_name' => 'Example',
-            'locations' => [
-                ['location_name' => 'Main', 'city' => 'Manila'],
-                ['location_name' => 'Branch', 'city' => 'Cebu'],
-            ],
-        ])->assertCreated()->assertJsonCount(2, 'data.locations');
 
-        $this->postJson('/api/admin/companies', ['company_name' => 'Other'])
-            ->assertStatus(409);
+        $pasig = Location::create(['location_name' => 'Pasig', 'city' => 'Pasig City']);
+        $elrio = Location::create(['location_name' => 'Elrio', 'city' => 'Davao City']);
+        Location::create(['location_name' => 'Closed', 'city' => 'Cebu City', 'status' => false]);
 
-        $id = $response->json('data.id');
-        $this->putJson("/api/admin/companies/{$id}", [
-            'company_name' => 'Example',
-            'locations' => [['location_name' => 'North', 'city' => 'Baguio']],
-        ])->assertOk()->assertJsonCount(3, 'data.locations');
+        // Dropdown: active locations only
+        $this->getJson('/api/admin/companies/location-options')
+            ->assertOk()
+            ->assertJsonCount(2, 'data')
+            ->assertJsonPath('data.0.label', 'Elrio (Davao City)');
 
-        $this->assertSame(1, Company::count());
-        $this->assertDatabaseHas('locations', ['company_id' => $id, 'location_name' => 'Main']);
+        $rweb = $this->postJson('/api/admin/companies', [
+            'company_name' => 'RWEB',
+            'location_ids' => [$pasig->id, $elrio->id],
+        ])->assertCreated()->assertJsonCount(2, 'data.locations')->json('data.id');
+
+        // The same location can be linked to another company (no copy is made)
+        $airpro = $this->postJson('/api/admin/companies', [
+            'company_name' => 'AIRPRO',
+            'location_ids' => [$elrio->id],
+        ])->assertCreated()->json('data.id');
+
+        $this->assertDatabaseCount('locations', 3);
+        $this->assertDatabaseHas('company_location', ['company_id' => $rweb, 'location_id' => $elrio->id]);
+        $this->assertDatabaseHas('company_location', ['company_id' => $airpro, 'location_id' => $elrio->id]);
+
+        // A location is required
+        $this->postJson('/api/admin/companies', ['company_name' => 'Empty'])
+            ->assertUnprocessable()->assertJsonValidationErrors('location_ids');
+        $this->postJson('/api/admin/companies', ['company_name' => 'Empty', 'location_ids' => []])
+            ->assertUnprocessable()->assertJsonValidationErrors('location_ids');
+        $this->postJson('/api/admin/companies', ['company_name' => 'Bad', 'location_ids' => [999999]])
+            ->assertUnprocessable()->assertJsonValidationErrors('location_ids.0');
+
+        // Update replaces the links
+        $this->putJson("/api/admin/companies/{$rweb}", ['company_name' => 'RWEB', 'location_ids' => [$pasig->id]])
+            ->assertOk()->assertJsonCount(1, 'data.locations');
+        $this->assertDatabaseMissing('company_location', ['company_id' => $rweb, 'location_id' => $elrio->id]);
+        $this->assertDatabaseHas('locations', ['id' => $elrio->id]);
+
+        // Without location_ids the links are kept
+        $this->putJson("/api/admin/companies/{$rweb}", ['company_name' => 'RWEB Corp'])
+            ->assertOk()->assertJsonCount(1, 'data.locations');
     }
 
-    public function test_invalid_and_duplicate_locations_are_rejected(): void
+    public function test_location_used_by_the_companys_employees_cannot_be_unlinked(): void
     {
-        Sanctum::actingAs(User::factory()->create());
-        $this->postJson('/api/admin/companies', [
-            'company_name' => 'Example',
-            'locations' => [['location_name' => 'Main', 'city' => '']],
-        ])->assertUnprocessable()->assertJsonValidationErrors('locations.0.city');
+        $admin = User::factory()->create();
+        Sanctum::actingAs($admin);
 
-        $response = $this->postJson('/api/admin/companies', [
-            'company_name' => 'Example',
-            'locations' => [['location_name' => 'Main', 'city' => 'Manila']],
-        ])->assertCreated();
-        $id = $response->json('data.id');
+        $company = Company::create(['admin_id' => $admin->id, 'company_name' => 'RWEB', 'status' => true]);
+        $pasig = $company->locations()->create(['location_name' => 'Pasig', 'city' => 'Pasig City']);
+        $elrio = $company->locations()->create(['location_name' => 'Elrio', 'city' => 'Davao City']);
 
-        $this->putJson("/api/admin/companies/{$id}", [
-            'company_name' => 'Example',
-            'locations' => [['location_name' => 'Main', 'city' => 'Cebu']],
-        ])->assertUnprocessable()->assertJsonValidationErrors('locations.0.location_name');
+        $department = Department::create(['admin_id' => $admin->id, 'company_id' => $company->id, 'department_name' => 'Operation', 'department_code' => 'OPS', 'status' => true]);
+        $position = Position::create(['department_id' => $department->id, 'position' => 'Staff', 'description' => 'Staff', 'status' => true]);
+        $type = EmploymentType::create(['name' => 'Regular']);
 
-        $this->putJson("/api/admin/companies/{$id}", [
-            'company_name' => 'Renamed',
-            'locations' => [],
-        ])->assertOk()->assertJsonCount(1, 'data.locations');
-        $this->assertDatabaseHas('locations', ['company_id' => $id, 'location_name' => 'Main', 'city' => 'Manila']);
-    }
-
-    public function test_existing_locations_can_be_edited_and_new_locations_added(): void
-    {
-        Sanctum::actingAs(User::factory()->create());
-        $response = $this->postJson('/api/admin/companies', [
-            'company_name' => 'R Work Central',
-            'locations' => [
-                ['location_name' => 'Pasig', 'city' => 'Manila'],
-                ['location_name' => 'Elreo', 'city' => 'Davao'],
-            ],
-        ])->assertCreated()->assertJsonCount(2, 'data.locations');
-
-        $companyId = $response->json('data.id');
-        $locations = $response->json('data.locations');
-        $pasigId = $locations[0]['id'];
-        $elreoId = $locations[1]['id'];
-
-        $this->putJson("/api/admin/companies/{$companyId}", [
-            'company_name' => 'R Work Central',
-            'locations' => [
-                ['id' => $pasigId, 'location_name' => 'Pasig HQ', 'city' => 'Pasig City', 'province' => 'Metro Manila'],
-                ['id' => $elreoId, 'location_name' => 'Elreo', 'city' => 'Davao City', 'province' => 'Davao del Sur'],
-                ['location_name' => 'Cebu Branch', 'city' => 'Cebu City', 'province' => 'Cebu'],
-            ],
-        ])->assertOk()->assertJsonCount(3, 'data.locations');
-
-        $this->assertDatabaseHas('locations', [
-            'id' => $pasigId,
-            'company_id' => $companyId,
-            'location_name' => 'Pasig HQ',
-            'city' => 'Pasig City',
-            'province' => 'Metro Manila',
+        $employee = Employee::create(['emp_id' => 1, 'department_id' => $department->id, 'firstname' => 'A', 'lastname' => 'B', 'birthday' => '1990-01-01', 'status' => true]);
+        $employee->employments()->create([
+            'employment_type_id' => $type->id, 'department_id' => $department->id, 'position_id' => $position->id,
+            'location_id' => $elrio->id, 'date_hired' => '2026-01-01', 'residential_address' => '',
         ]);
-        $this->assertDatabaseHas('locations', [
-            'id' => $elreoId,
-            'company_id' => $companyId,
-            'location_name' => 'Elreo',
-            'city' => 'Davao City',
-            'province' => 'Davao del Sur',
-        ]);
-        $this->assertDatabaseHas('locations', [
-            'company_id' => $companyId,
-            'location_name' => 'Cebu Branch',
-            'city' => 'Cebu City',
-            'province' => 'Cebu',
-        ]);
+
+        $this->putJson("/api/admin/companies/{$company->id}", ['company_name' => 'RWEB', 'location_ids' => [$pasig->id]])
+            ->assertUnprocessable()->assertJsonValidationErrors('location_ids');
+
+        $this->assertDatabaseHas('company_location', ['company_id' => $company->id, 'location_id' => $elrio->id]);
     }
 }

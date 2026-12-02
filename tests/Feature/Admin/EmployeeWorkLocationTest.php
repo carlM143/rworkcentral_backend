@@ -29,7 +29,7 @@ class EmployeeWorkLocationTest extends TestCase
         $payload = [
             'employee' => ['firstname' => 'Test', 'lastname' => 'Employee', 'birthday' => '1990-01-01', 'gender' => 'Male', 'civil_status' => 'Single'],
             'contact' => ['email' => 'employee@example.test', 'residential_address' => 'Manila'],
-            'employment' => ['employment_type_id' => $type->id, 'department_id' => $department->id, 'position_id' => $position->id, 'date_hired' => '2026-01-01', 'location_id' => $main->id],
+            'employment' => ['employment_type_id' => $type->id, 'company_id' => $company->id, 'department_id' => $department->id, 'position_id' => $position->id, 'date_hired' => '2026-01-01', 'location_id' => $main->id],
             'contact_persons' => [['name' => 'Contact', 'relationship' => 'Sibling', 'contact_number' => '09171234567', 'address' => 'Manila']],
         ];
         $id = $this->postJson('/api/admin/employees', $payload)->assertCreated()->json('data.id');

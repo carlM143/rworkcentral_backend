@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\Admin\CompanyCalendarEventController;
 use App\Http\Controllers\Api\Admin\CompanyController;
+use App\Http\Controllers\Api\Admin\LocationController;
 use App\Http\Controllers\Api\Admin\ContributionChangeLogController;
 use App\Http\Controllers\Api\Admin\ContributionDeductionSettingController;
 use App\Http\Controllers\Api\Admin\ContributionRateBracketController;
@@ -70,7 +71,10 @@ use Illuminate\Support\Facades\Route;
 // ============================================
 
 Route::get('company/current', [CompanyController::class, 'current']);
+// Location dropdown for the Create Company form (must stay above the companies/{company} routes)
+Route::get('companies/location-options', [CompanyController::class, 'locationOptions']);
 Route::apiResource('companies', CompanyController::class);
+Route::apiResource('locations', LocationController::class);
 
 // ============================================
 // ORGANIZATION: DEPARTMENTS, POSITIONS, EMPLOYMENT
@@ -86,6 +90,8 @@ Route::get('employment-documents', [EmploymentDocumentsController::class, 'index
 // ============================================
 
 Route::get('employees/filter-options', [EmployeeController::class, 'filterOptions']);
+// Company → locations / departments → positions dropdowns for the Create / Edit Employee form
+Route::get('employees/form-options', [EmployeeController::class, 'formOptions']);
 Route::get('employees', [EmployeeController::class, 'index']);
 Route::post('employees', [EmployeeController::class, 'store']);
 Route::get('employees/{employee}', [EmployeeController::class, 'show']);
@@ -302,37 +308,70 @@ Route::get('employee-loan-transactions', [EmployeeLoanTransactionController::cla
 // PAYROLL GROUPS
 // ============================================
 
+// Privileges: Payroll › Payroll Groups (the groups) and Payroll › Payroll Group Employees (assignments).
 Route::prefix('payroll-groups')->group(function () {
-    Route::get('/', [PayrollGroupController::class, 'index']);
-    Route::post('/', [PayrollGroupController::class, 'store']);
+    // The group list is also the group filter on Payroll Readiness and the Assign Employees page.
+    Route::get('/', [PayrollGroupController::class, 'index'])
+        ->middleware('privilege:payroll,payroll_groups.view,group_employees.view,group_employees.create,readiness.view');
+    Route::post('/', [PayrollGroupController::class, 'store'])
+        ->middleware('privilege:payroll,payroll_groups.create');
 
     // Must stay above /{payrollGroup}
-    Route::get('/employee-filters', [PayrollGroupController::class, 'employeeFilters']);
-    Route::get('/employees', [PayrollGroupController::class, 'employees']);
+    Route::middleware('privilege:payroll,group_employees.view,group_employees.create')->group(function () {
+        Route::get('/employee-filters', [PayrollGroupController::class, 'employeeFilters']);
+        Route::get('/employees', [PayrollGroupController::class, 'employees']);
+    });
 
-    Route::get('/{payrollGroup}', [PayrollGroupController::class, 'show']);
-    Route::match(['put', 'patch'], '/{payrollGroup}', [PayrollGroupController::class, 'update']);
-    Route::delete('/{payrollGroup}', [PayrollGroupController::class, 'destroy']);
+    Route::get('/{payrollGroup}', [PayrollGroupController::class, 'show'])
+        ->middleware('privilege:payroll,payroll_groups.view');
+    Route::match(['put', 'patch'], '/{payrollGroup}', [PayrollGroupController::class, 'update'])
+        ->middleware('privilege:payroll,payroll_groups.edit');
+    Route::delete('/{payrollGroup}', [PayrollGroupController::class, 'destroy'])
+        ->middleware('privilege:payroll,payroll_groups.delete');
 
-    Route::get('/{payrollGroup}/assignments', [PayrollGroupController::class, 'assignments']);
-    Route::post('/{payrollGroup}/assignments', [PayrollGroupController::class, 'assignEmployee']);
-    Route::post('/{payrollGroup}/assignments/bulk', [PayrollGroupController::class, 'bulkAssign']);
-    Route::patch('/{payrollGroup}/assignments/{assignment}/end', [PayrollGroupController::class, 'endAssignment']);
-    Route::delete('/{payrollGroup}/assignments/{assignment}', [PayrollGroupController::class, 'undoAssignment']);
+    Route::get('/{payrollGroup}/assignments', [PayrollGroupController::class, 'assignments'])
+        ->middleware('privilege:payroll,group_employees.view');
+    Route::middleware('privilege:payroll,group_employees.create')->group(function () {
+        Route::post('/{payrollGroup}/assignments', [PayrollGroupController::class, 'assignEmployee']);
+        Route::post('/{payrollGroup}/assignments/bulk', [PayrollGroupController::class, 'bulkAssign']);
+    });
+    Route::middleware('privilege:payroll,group_employees.delete')->group(function () {
+        Route::patch('/{payrollGroup}/assignments/{assignment}/end', [PayrollGroupController::class, 'endAssignment']);
+        Route::delete('/{payrollGroup}/assignments/{assignment}', [PayrollGroupController::class, 'undoAssignment']);
+    });
 });
 
 // ============================================
 // PAYROLL PERIODS, READINESS & GENERATION
 // ============================================
 
-Route::apiResource('payroll-periods', PayrollPeriodController::class);
+// Privileges: Payroll › Pay Periods. The period list is also the period picker on
+// Payroll Readiness and Individual Payroll, so those pages' View privileges read it too.
+Route::get('payroll-periods', [PayrollPeriodController::class, 'index'])->name('payroll-periods.index')
+    ->middleware('privilege:payroll,pay_periods.view,readiness.view,individual_payroll.view');
+Route::get('payroll-periods/{payrollPeriod}', [PayrollPeriodController::class, 'show'])->name('payroll-periods.show')
+    ->middleware('privilege:payroll,pay_periods.view,readiness.view,individual_payroll.view');
+Route::post('payroll-periods', [PayrollPeriodController::class, 'store'])->name('payroll-periods.store')
+    ->middleware('privilege:payroll,pay_periods.create');
+Route::match(['put', 'patch'], 'payroll-periods/{payrollPeriod}', [PayrollPeriodController::class, 'update'])->name('payroll-periods.update')
+    ->middleware('privilege:payroll,pay_periods.edit');
+Route::delete('payroll-periods/{payrollPeriod}', [PayrollPeriodController::class, 'destroy'])->name('payroll-periods.destroy')
+    ->middleware('privilege:payroll,pay_periods.delete');
+// Accountability: who opened, generated and finalized the period, and the full history.
+Route::get('payroll-periods/{payrollPeriod}/activity', [PayrollPeriodController::class, 'activity'])
+    ->middleware('privilege:payroll,pay_periods.view,readiness.view,individual_payroll.view');
+// Status changes are checked in the controller (Payroll Processing › Open Period / Generate).
 Route::patch('payroll-periods/{payrollPeriod}/status', [PayrollPeriodController::class, 'updateStatus']);
 
 Route::get('payroll-readiness', [PayrollReadinessController::class, 'index']);
 
 Route::get('payroll-generation/{payrollPeriod}', [PayrollGenerationController::class, 'index']);
-Route::post('payroll-generation/{payrollPeriod}/generate', [PayrollGenerationController::class, 'generate']);
-Route::post('payroll-generation/{payrollPeriod}/finalize', [PayrollGenerationController::class, 'finalize']);
+// Payroll Processing privileges (Roles & Permissions › Payroll › Payroll Processing).
+// The status route checks "processing.open" / "processing.generate" in the controller.
+Route::post('payroll-generation/{payrollPeriod}/generate', [PayrollGenerationController::class, 'generate'])
+    ->middleware('privilege:payroll,processing.generate');
+Route::post('payroll-generation/{payrollPeriod}/finalize', [PayrollGenerationController::class, 'finalize'])
+    ->middleware('privilege:payroll,processing.finalize');
 
 // ============================================
 // INDIVIDUAL PAYROLL (for employees not in regular payroll cutoff)
@@ -340,9 +379,11 @@ Route::post('payroll-generation/{payrollPeriod}/finalize', [PayrollGenerationCon
 
 Route::prefix('payroll-periods/{payrollPeriod}/individual-payroll')->group(function () {
     Route::get('eligible-employees', [IndividualPayrollController::class, 'eligibleEmployees']);
-    Route::post('generate', [IndividualPayrollController::class, 'generate']);
+    Route::post('generate', [IndividualPayrollController::class, 'generate'])
+        ->middleware('privilege:payroll,individual_payroll.create');
     Route::get('/', [IndividualPayrollController::class, 'index']);
-    Route::delete('/', [IndividualPayrollController::class, 'destroy']);
+    Route::delete('/', [IndividualPayrollController::class, 'destroy'])
+        ->middleware('privilege:payroll,individual_payroll.create'); // deleting drafts = undoing a generate
 });
 
 
@@ -367,8 +408,11 @@ Route::prefix('attendance-qr/sessions')->group(function () {
 Route::get('payslips', [PayslipController::class, 'index']);
 Route::get('payslips/{payroll}', [PayslipController::class, 'show']);
 
-Route::get('employee-payrolls', [EmployeePayrollController::class, 'index']);
-Route::post('employee-payrolls/send-payslips', [EmployeePayrollController::class, 'sendPayslips']);
+Route::get('employee-payrolls', [EmployeePayrollController::class, 'index'])
+    ->middleware('privilege:payroll,employee_payroll.view');
+// Payroll › Send Payslips (employees are notified)
+Route::post('employee-payrolls/send-payslips', [EmployeePayrollController::class, 'sendPayslips'])
+    ->middleware('privilege:payroll,payslip_sending.send');
 
 // Payroll History
 Route::get('payroll-history', [ParollHistoryController::class, 'index']);

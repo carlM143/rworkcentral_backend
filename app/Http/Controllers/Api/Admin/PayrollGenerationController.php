@@ -26,7 +26,7 @@ class PayrollGenerationController extends Controller
             return (int) $request->user()->company_id;
         }
 
-        return (int) Company::query()->sole()->id;
+        return Company::mainId();
     }
 
     private function authorizePeriod(Request $request, PayrollPeriod $payrollPeriod): void
@@ -105,6 +105,15 @@ class PayrollGenerationController extends Controller
         $generated = count($result['generated']);
         $skipped = count($result['skipped']);
 
+        // Accountability: only a run that produced payroll counts as "generated".
+        if ($generated > 0) {
+            $payrollPeriod->recordActivity($status === 'processing' ? 'regenerated' : 'generated', $request->user(), [
+                'employees' => $generated,
+                'skipped' => $skipped,
+                'payroll_group_id' => $data['payroll_group_id'] ?? null,
+            ]);
+        }
+
         $message = $generated
             ? "Payroll generated for {$generated} employee(s)."
             : 'No payroll records were generated.';
@@ -146,6 +155,10 @@ class PayrollGenerationController extends Controller
         $result = $this->service->finalize($payrollPeriod, $request->user()?->id);
 
         $payrollPeriod->update(['status' => 'closed']);
+
+        $payrollPeriod->recordActivity('finalized', $request->user(), [
+            'employees' => (int) ($result['finalized'] ?? 0),
+        ]);
 
         return response()->json([
             'success' => true,

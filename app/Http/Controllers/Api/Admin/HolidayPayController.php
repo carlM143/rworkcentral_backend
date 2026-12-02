@@ -29,7 +29,7 @@ class HolidayPayController extends Controller
             return (int) $request->user()->company_id;
         }
 
-        return (int) Company::query()->sole()->id;
+        return Company::mainId();
     }
 
     // GET /api/admin/holiday-pays

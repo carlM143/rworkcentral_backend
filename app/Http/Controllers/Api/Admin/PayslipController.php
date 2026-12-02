@@ -22,7 +22,7 @@ class PayslipController extends Controller
             return (int) $request->user()->company_id;
         }
 
-        return (int) Company::query()->sole()->id;
+        return Company::mainId();
     }
 
     private function findPeriod(Request $request, int $periodId): PayrollPeriod

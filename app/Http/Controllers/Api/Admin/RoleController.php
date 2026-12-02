@@ -63,7 +63,13 @@ class RoleController extends Controller
             })
             ->values();
 
-        $missing = $modules->flatMap(fn ($m) => $m['features'])->flatMap(fn ($f) => $f['actions'])->filter(fn ($id) => $id === null)->count();
+        // array_values: actions are keyed by name ("view", ...); merging them by key
+        // would overwrite one feature's actions with the next and hide missing ones.
+        $missing = $modules
+            ->flatMap(fn ($m) => $m['features'])
+            ->flatMap(fn ($f) => array_values($f['actions']))
+            ->filter(fn ($id) => $id === null)
+            ->count();
 
         return response()->json([
             'success' => true,

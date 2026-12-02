@@ -36,7 +36,7 @@ class IndividualPayrollController extends Controller
             return (int) $request->user()->company_id;
         }
 
-        return (int) Company::query()->sole()->id;
+        return Company::mainId();
     }
 
     private function authorizePeriod(Request $request, PayrollPeriod $payrollPeriod): void
@@ -303,6 +303,13 @@ class IndividualPayrollController extends Controller
             $payrollPeriod->update(['status' => 'processing']);
         }
 
+        if ($generated > 0) {
+            $payrollPeriod->recordActivity('individual_generated', $request->user(), [
+                'employees' => $generated,
+                'skipped' => count($allSkipped),
+            ]);
+        }
+
         return response()->json([
             'success' => $generated > 0,
             'message' => $message,
@@ -554,6 +561,11 @@ class IndividualPayrollController extends Controller
             $payroll->delete();
             $deleted++;
         }
+
+        $payrollPeriod->recordActivity('individual_deleted', $request->user(), [
+            'employees' => $deleted,
+            'employee_ids' => $payrolls->pluck('employee_id')->map(fn ($id) => (int) $id)->values()->all(),
+        ]);
 
         return response()->json([
             'success' => true,

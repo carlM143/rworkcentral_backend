@@ -39,7 +39,7 @@ class PayrollReadinessController extends Controller
             return (int) $request->user()->company_id;
         }
 
-        return (int) Company::query()->sole()->id;
+        return Company::mainId();
     }
 
     private function departmentName($department): ?string
@@ -399,6 +399,7 @@ class PayrollReadinessController extends Controller
                     'cutoff_end' => $end,
                     'payment_date' => $period->payment_date?->format('Y-m-d'),
                     'status' => $period->status,
+                    'accountability' => $period->accountability(),
                 ],
                 'period_issues' => $periodIssues,
                 'period_holidays' => $periodHolidays,
