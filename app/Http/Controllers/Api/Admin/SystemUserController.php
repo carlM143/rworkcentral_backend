@@ -6,12 +6,13 @@ use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\Role;
 use App\Models\User;
+use App\Support\LoginGuard;
+use App\Support\SystemSettings;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 
 class SystemUserController extends Controller
@@ -95,7 +96,7 @@ class SystemUserController extends Controller
         $validated = $request->validate([
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
             'role_id' => ['required', 'integer', Rule::exists('roles', 'id')],
-            'password' => ['required', 'confirmed', Password::min(8)],
+            'password' => ['required', 'confirmed', SystemSettings::passwordRule()],
         ]);
 
         $role = Role::findOrFail($validated['role_id']);
@@ -108,6 +109,8 @@ class SystemUserController extends Controller
                 'password' => $validated['password'],
                 'role_id' => $role->id,
             ]);
+
+            LoginGuard::passwordChanged($user);
 
             $employee->update(['user_id' => $user->id]);
             $employee->contactInformation()->update([
@@ -140,7 +143,7 @@ class SystemUserController extends Controller
                 Rule::unique('users', 'email')->ignore($user->id),
             ],
             'role_id' => ['sometimes', 'required', 'integer', Rule::exists('roles', 'id')],
-            'password' => ['sometimes', 'nullable', 'confirmed', Password::min(8)],
+            'password' => ['sometimes', 'nullable', 'confirmed', SystemSettings::passwordRule()],
         ]);
 
         if (isset($validated['role_id'])) {
@@ -170,6 +173,7 @@ class SystemUserController extends Controller
 
             if (! empty($validated['password'])) {
                 $user->tokens()->delete();
+                LoginGuard::passwordChanged($user); // also clears a lock
             }
         });
 
@@ -207,9 +211,29 @@ class SystemUserController extends Controller
         ]);
     }
 
+    /**
+     * PATCH /admin/system-users/{user}/unlock
+     * Let a user locked out by too many wrong passwords sign in again.
+     */
+    public function unlock(Request $request, User $user): JsonResponse
+    {
+        $this->authorizeRoleManagement($request);
+
+        LoginGuard::unlock($user);
+
+        return response()->json([
+            'success' => true,
+            'message' => "{$user->name} can sign in again.",
+            'data' => $this->formatUser(
+                $user->fresh()->load(['role', 'employee.department', 'employee.contactInformation'])
+            ),
+        ]);
+    }
+
     private function formatUser(User $user): array
     {
         $employee = $user->employee;
+        $locked = $user->locked_until && now()->lessThan($user->locked_until);
 
         return [
             'user_id' => $user->id,
@@ -226,6 +250,8 @@ class SystemUserController extends Controller
                 'code' => $employee->department->department_code,
             ] : null,
             'account_status' => 'active',
+            'is_locked' => $locked,
+            'locked_until' => $locked ? $user->locked_until->toIso8601String() : null,
             'two_factor_status' => 'not_enabled',
             'last_login_at' => null,
             'can_setup_account' => false,
@@ -246,6 +272,8 @@ class SystemUserController extends Controller
                 'code' => $employee->department->department_code,
             ] : null,
             'account_status' => 'pending_setup',
+            'is_locked' => false,
+            'locked_until' => null,
             'two_factor_status' => 'not_available',
             'last_login_at' => null,
             'can_setup_account' => true,

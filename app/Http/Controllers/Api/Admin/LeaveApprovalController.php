@@ -7,6 +7,7 @@ use App\Models\Employee;
 use App\Models\LeaveRequest;
 use App\Models\LeaveType;
 use App\Services\LeaveCreditService;
+use App\Support\DepartmentRequestApprovals;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -22,6 +23,8 @@ class LeaveApprovalController extends Controller
     public function index(Request $request): JsonResponse
     {
         abort_unless($request->user()->hasPrivilege('approvals', 'leaves.view'), 403, 'You are not authorized to view leave requests.');
+
+        $this->prepareDepartmentApprovals();
 
         $requests = LeaveRequest::query()
             ->when(! $request->user()->hasPrivilege('approvals', 'leaves.approve'), function ($query) use ($request) {
@@ -251,6 +254,15 @@ class LeaveApprovalController extends Controller
             if ($record->status !== 'pending') {
                 throw ValidationException::withMessages([
                     'status' => 'Only pending leave requests can be approved.',
+                ]);
+            }
+
+            // Settings › Approval Workflow: the department levels approve first.
+            if (($record->dept_head_status ?? null) === 'pending'
+                && DepartmentRequestApprovals::records('leave', $record->id)->whereIn('status', ['pending', 'waiting'])->exists()) {
+                $level = DepartmentRequestApprovals::currentLevel('leave', $record->id);
+                throw ValidationException::withMessages([
+                    'status' => 'This request is still waiting for its department approvers'.($level ? " (Level {$level})" : '').'. Use "Skip department approval" to approve it now.',
                 ]);
             }
 
@@ -709,8 +721,12 @@ class LeaveApprovalController extends Controller
             // Supervisor (first-level) approval, for the "Supervisor" column
             'dept_head_status' => $request->dept_head_status ?? 'skipped',
             'dept_head_id' => $request->dept_head_id,
-            'department_approvals' => \App\Support\DepartmentRequestApprovals::records('leave', $request->id)
-                ->orderBy('id')->get(['user_id', 'approver_name', 'approver_position', 'status', 'acted_at', 'remarks']),
+            'department_approvals' => DepartmentRequestApprovals::records('leave', $request->id)
+                ->orderBy('level')->orderBy('id')
+                ->get(['user_id', 'level', 'rule', 'approver_name', 'approver_position', 'status', 'acted_at', 'remarks']),
+            'current_level' => DepartmentRequestApprovals::currentLevel('leave', $request->id),
+            // The signed-in user's turn as a department approver
+            'my_approval' => $this->myApproval($request),
 
             'employee' => [
                 'id' => $request->employee?->id,
@@ -767,6 +783,63 @@ class LeaveApprovalController extends Controller
             'approved_at' => $request->approved_at?->toIso8601String(),
             'created_at' => $request->created_at?->toIso8601String(),
         ];
+    }
+
+    /** The signed-in user's department approval of this request, if it is their turn. */
+    private function myApproval(LeaveRequest $leave): ?array
+    {
+        $userId = request()->user()?->id;
+        if (! $userId || $leave->status !== 'pending' || ($leave->dept_head_status ?? null) !== 'pending') {
+            return null;
+        }
+
+        $record = DepartmentRequestApprovals::records('leave', $leave->id)
+            ->where('user_id', $userId)
+            ->first(['level', 'rule', 'status']);
+
+        if (! $record) {
+            return null;
+        }
+
+        return [
+            'level' => (int) $record->level,
+            'rule' => $record->rule,
+            'status' => $record->status,
+            'can_act' => $record->status === 'pending',
+        ];
+    }
+
+    /**
+     * Pending requests waiting for department approval get their approvers
+     * (Settings › Approval Workflow, or Departments › Request Approvers).
+     * When nobody is found, the department step is skipped so HR can approve.
+     */
+    private function prepareDepartmentApprovals(): void
+    {
+        $ids = DB::table('leave_requests')
+            ->where('status', 'pending')
+            ->where('dept_head_status', 'pending')
+            ->whereNotIn('id', DB::table('department_request_approvals')->select('request_id')->where('request_type', 'leave'))
+            ->pluck('id');
+
+        foreach ($ids as $id) {
+            DB::transaction(function () use ($id) {
+                $row = DB::table('leave_requests')->where('id', $id)->lockForUpdate()->first();
+                if (! $row || $row->status !== 'pending' || $row->dept_head_status !== 'pending') {
+                    return;
+                }
+
+                DepartmentRequestApprovals::initialize('leave', $row);
+
+                if (! DepartmentRequestApprovals::records('leave', $id)->exists()) {
+                    DB::table('leave_requests')->where('id', $id)->update([
+                        'dept_head_status' => null, // shown as "skipped"; HR approves directly
+                        'dept_head_remarks' => 'No department approver is set up for this request.',
+                        'updated_at' => now(),
+                    ]);
+                }
+            });
+        }
     }
 
     private function authorizeApproval(Request $request): void

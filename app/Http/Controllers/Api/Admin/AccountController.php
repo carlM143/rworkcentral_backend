@@ -4,12 +4,13 @@ namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Support\LoginGuard;
+use App\Support\SystemSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
-use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -57,7 +58,7 @@ class AccountController extends Controller
             'current_password' => ['required', 'string'],
             'password' => [
                 'required', 'confirmed', 'different:current_password',
-                Password::min(8)->letters()->numbers(),
+                SystemSettings::passwordRule(),
             ],
             'sign_out_other_devices' => ['nullable', 'boolean'],
         ], [
@@ -71,6 +72,7 @@ class AccountController extends Controller
         }
 
         $user->update(['password' => Hash::make($validated['password'])]);
+        LoginGuard::passwordChanged($user);
 
         if ($request->boolean('sign_out_other_devices')) {
             $this->revokeOtherTokens($request);
