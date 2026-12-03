@@ -39,6 +39,7 @@ class AttendanceReportService
                 && (!($filters['employee_id'] ?? null) || $e->id === (int) $filters['employee_id'])
                 && (!($filters['department_id'] ?? null) || ($employment?->department_id ?? $e->department_id) == $filters['department_id'])
                 && (!($filters['location_id'] ?? null) || $employment?->location_id == $filters['location_id'])
+                && (!($filters['company_id'] ?? null) || ($employment?->department?->company_id ?? $e->department?->company_id) == $filters['company_id'])
                 && (($filters['employee_status'] ?? 'all') === 'all' || $e->status === ($filters['employee_status'] === 'active'));
         });
         $ids = $employees->pluck('id');
@@ -124,7 +125,7 @@ class AttendanceReportService
                     'undertimeMinutes' => $undertime, 'workedMinutes' => $worked, 'overtimeMinutes' => $ot, 'missingPunchDays' => (int) $missing];
                 foreach (self::METRICS as $key) $summary[$key] += $values[$key];
                 $days[] = [
-                    'date' => $date, 'status' => $status, 'scheduledIn' => $schedule['in'], 'scheduledOut' => $schedule['out'],
+                    'date' => $date, 'status' => $status, 'scheduled' => $working, 'scheduledIn' => $schedule['in'], 'scheduledOut' => $schedule['out'],
                     'timeIn' => $dayLogs->pluck('time_in')->filter()->sort()->first()?->format('Y-m-d H:i:s'),
                     'timeOut' => $dayLogs->pluck('time_out')->filter()->sort()->last()?->format('Y-m-d H:i:s'),
                     'source' => $dayLogs->pluck('source')->filter()->unique()->implode(', '),
@@ -151,6 +152,62 @@ class AttendanceReportService
         foreach (self::METRICS as $key) $totals[$key] = collect($rows)->sum($key);
         return ['data' => $rows, 'totals' => $totals, 'options' => $options,
             'period' => ['start' => $start, 'end' => $end], 'generatedAt' => now()->toIso8601String()];
+    }
+
+    /**
+     * Perfect attendance for one month: active employees of the company (and location) who were
+     * present on every scheduled working day with no absence, leave, late, undertime or missing punch.
+     * Rest days and covered non-working holidays are not required. Employees who were not employed
+     * for the whole period, or whose schedule is unknown on any day, cannot qualify.
+     */
+    public function perfectAttendance(array $filters): array
+    {
+        $report = $this->build([
+            'start' => $filters['start'], 'end' => $filters['end'],
+            'company_id' => $filters['company_id'], 'location_id' => $filters['location_id'] ?? null,
+            'employee_status' => 'active', 'details' => 1,
+        ]);
+
+        $perfect = [];
+        $notQualified = [];
+        foreach ($report['data'] as $row) {
+            $days = collect($row['days']);
+            $missed = $days->filter(fn ($d) => $d['scheduled'] && $d['status'] !== 'Present')->count();
+            $reasons = array_values(array_filter([
+                $days->contains(fn ($d) => in_array($d['status'], ['Outside employment', 'No employment record'], true))
+                    ? 'Not employed for the whole period' : null,
+                $days->contains('status', 'No schedule') ? 'No work schedule on some days' : null,
+                $row['scheduledDays'] === 0 ? 'No scheduled working days' : null,
+                $row['absentDays'] > 0 ? 'Absent '.$this->count($row['absentDays'], 'day') : null,
+                $row['leaveDays'] > 0 ? 'On leave '.$this->count($row['leaveDays'], 'day') : null,
+                $row['lateCount'] > 0 ? 'Late '.$this->count($row['lateCount'], 'time')." ({$row['lateMinutes']} min)" : null,
+                $row['undertimeMinutes'] > 0 ? "Undertime {$row['undertimeMinutes']} min" : null,
+                $row['missingPunchDays'] > 0 ? 'Missing time-in/out on '.$this->count($row['missingPunchDays'], 'day') : null,
+            ]));
+            // Any other scheduled day without a complete attendance record
+            if (!$reasons && $missed > 0) $reasons[] = 'No attendance on '.$this->count($missed, 'scheduled day');
+
+            $employee = [
+                'id' => $row['id'], 'employeeNumber' => $row['employeeNumber'], 'employeeName' => $row['employeeName'],
+                'department' => $row['department'], 'location' => $row['location'], 'position' => $row['position'],
+                'scheduledDays' => $row['scheduledDays'], 'presentDays' => $row['presentDays'], 'workedMinutes' => $row['workedMinutes'],
+            ];
+            if ($reasons) $notQualified[] = [...$employee, 'reasons' => $reasons];
+            else $perfect[] = $employee;
+        }
+
+        return [
+            'period' => $report['period'],
+            'perfect' => $perfect,
+            'notQualified' => $notQualified,
+            'totals' => ['employees' => count($report['data']), 'perfect' => count($perfect), 'notQualified' => count($notQualified)],
+            'generatedAt' => $report['generatedAt'],
+        ];
+    }
+
+    private function count(float|int $value, string $unit): string
+    {
+        return rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.').' '.$unit.($value == 1 ? '' : 's');
     }
 
     private function schedule($schedule, string $date): array

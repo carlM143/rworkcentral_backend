@@ -6,28 +6,35 @@ use App\Http\Controllers\Controller;
 use App\Services\AttendanceReportService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class AttendanceReportController extends Controller
 {
-    public function index(Request $request, AttendanceReportService $report)
+    /**
+     * Perfect attendance for a month: GET reports/attendance/perfect?month=2026-11&company_id=&location_id=
+     * The current month is checked up to yesterday (today's shift may not be over yet).
+     */
+    public function perfect(Request $request, AttendanceReportService $report)
     {
-        abort_unless(in_array($request->user()?->role?->name, ['Administrator', 'Human Resources'], true), 403);
         $data = $request->validate([
-            'start' => ['required', 'date_format:Y-m-d'],
-            'end' => ['required', 'date_format:Y-m-d', 'after_or_equal:start'],
-            'search' => ['nullable', 'string', 'max:150'],
-            'department_id' => ['nullable', 'integer', 'exists:departments,id'],
+            'month' => ['required', 'date_format:Y-m'],
+            'company_id' => ['required', 'integer', 'exists:companies,id'],
             'location_id' => ['nullable', 'integer', 'exists:locations,id'],
-            'employee_id' => ['nullable', 'integer', 'exists:employees,id'],
-            'employee_status' => ['nullable', Rule::in(['all', 'active', 'inactive'])],
-            'condition' => ['nullable', Rule::in(['absent', 'late', 'missing', 'no_logs'])],
-            'details' => ['nullable', 'boolean'],
         ]);
-        if (CarbonImmutable::parse($data['start'])->diffInDays(CarbonImmutable::parse($data['end'])) > 365) {
-            throw ValidationException::withMessages(['end' => 'Choose a period of at most 366 days.']);
+
+        $start = CarbonImmutable::createFromFormat('!Y-m', $data['month'])->startOfMonth();
+        $end = $start->endOfMonth()->startOfDay()->min(now()->subDay()->startOfDay());
+        if ($start->isAfter(now())) {
+            throw ValidationException::withMessages(['month' => 'Choose this month or an earlier month.']);
         }
-        return response()->json($report->build($data));
+        if ($end->lt($start)) {
+            throw ValidationException::withMessages(['month' => 'This month has no completed days yet. Try again tomorrow.']);
+        }
+
+        return response()->json([
+            ...$report->perfectAttendance([...$data, 'start' => $start->toDateString(), 'end' => $end->toDateString()]),
+            'month' => $data['month'],
+            'monthComplete' => $end->isSameDay($start->endOfMonth()),
+        ]);
     }
 }

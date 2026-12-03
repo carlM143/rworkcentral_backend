@@ -151,6 +151,11 @@ return [
                     'notes' => 'View = open the page and view or print finalized payslips. Create = generate individual payroll and delete its draft records.',
                 ],
                 'history' => ['label' => 'Payroll History', 'actions' => ['view']],
+                'thirteenth_month' => [
+                    'label' => '13th Month Pay',
+                    'actions' => ['view', 'create'],
+                    'notes' => 'View = calculate each employee\'s 13th month pay from the year\'s payroll. Create = save the calculation for the 13th Month Pay report.',
+                ],
                 'withholding_tax' => ['label' => 'Withholding Tax', 'actions' => ['view', 'edit'], 'notes' => 'BIR tax tables, MWE exemption and taxable allowances.'],
             ],
         ],
@@ -336,6 +341,10 @@ return [
         'payroll:group_employees.delete' => 'payroll:payroll_groups.edit',
         // Generating / deleting individual payroll used to need Payroll Processing › Generate.
         'payroll:individual_payroll.create' => 'payroll:processing.generate',
+        // Whoever could see the 13th month report can calculate it in Payroll
+        'payroll:thirteenth_month.view' => 'reports:thirteenth_month.view',
+        // Saving the 13th month pay goes with finalizing payroll
+        'payroll:thirteenth_month.create' => 'payroll:processing.finalize',
     ],
 
     'defaults' => [

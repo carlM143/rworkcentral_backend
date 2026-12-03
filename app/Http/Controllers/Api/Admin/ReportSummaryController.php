@@ -111,19 +111,26 @@ class ReportSummaryController extends Controller
 
     private function thirteenthMonth(): array
     {
+        // Saved calculations only (Payroll › 13th Month Pay › Save). Per company, the
+        // "all payroll groups" save counts; without one, the saves of each group are added up.
         $year = today()->year;
-        $earned = DB::table('payrolls')
-            ->join('payroll_periods', 'payroll_periods.id', '=', 'payrolls.payroll_period_id')
-            ->whereYear('payroll_periods.cutoff_end', $year)
-            ->where('payroll_periods.status', '!=', 'cancelled')
-            ->selectRaw('SUM(GREATEST(payrolls.basic_pay - payrolls.late_deduction - payrolls.undertime_deduction - payrolls.unpaid_leave_deduction - payrolls.unpaid_holiday_deduction, 0)) AS earned')
-            ->value('earned');
+        $saved = \App\Models\ThirteenthMonthCalculation::query()->where('year', $year)->get();
+
+        if ($saved->isEmpty()) {
+            return ['headline' => "Not saved yet for {$year}", 'detail' => 'Calculate and save it in Payroll › 13th Month Pay.', 'state' => 'empty'];
+        }
+
+        $total = $saved->groupBy('company_id')->sum(function ($forCompany) {
+            $all = $forCompany->firstWhere('payroll_group_id', null);
+
+            return $all ? $all->thirteenth_month : $forCompany->sum('thirteenth_month');
+        });
 
         $deadline = Carbon::create($year, 12, 24);
         $days = today()->diffInDays($deadline, false);
 
         return [
-            'headline' => '₱'.number_format(((float) $earned) / 12, 2).' accrued in '.$year,
+            'headline' => '₱'.number_format((float) $total, 2).' saved for '.$year,
             'detail' => $days >= 0 ? "Pay by Dec 24 · {$days} day(s) left" : 'Deadline (Dec 24) has passed',
             'state' => $days >= 0 && $days <= 30 ? 'warn' : 'info',
         ];

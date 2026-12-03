@@ -248,6 +248,17 @@ Route::put('withholding-tax/settings', [WithholdingTaxController::class, 'update
     ->middleware('privilege:payroll,withholding_tax.edit');
 
 // ============================================
+// PAYROLL: 13TH MONTH PAY (calculation)
+// ============================================
+
+Route::get('payroll/thirteenth-month/options', [\App\Http\Controllers\Api\Admin\PayrollThirteenthMonthController::class, 'options'])
+    ->middleware('privilege:payroll,thirteenth_month.view');
+Route::get('payroll/thirteenth-month', [\App\Http\Controllers\Api\Admin\PayrollThirteenthMonthController::class, 'index'])
+    ->middleware('privilege:payroll,thirteenth_month.view');
+Route::post('payroll/thirteenth-month', [\App\Http\Controllers\Api\Admin\PayrollThirteenthMonthController::class, 'store'])
+    ->middleware('privilege:payroll,thirteenth_month.create');
+
+// ============================================
 // REPORTS: WITHHOLDING TAX (BIR 1601-C)
 // ============================================
 

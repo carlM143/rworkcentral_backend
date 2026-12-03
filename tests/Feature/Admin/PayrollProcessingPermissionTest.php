@@ -89,6 +89,8 @@ class PayrollProcessingPermissionTest extends TestCase
             [
                 'employee_payroll.view', 'processing.open', 'processing.generate', 'processing.finalize',
                 'individual_payroll.view', 'individual_payroll.create',
+                // Saving the 13th month pay goes with finalizing payroll
+                'thirteenth_month.create',
             ],
             $names,
         );
