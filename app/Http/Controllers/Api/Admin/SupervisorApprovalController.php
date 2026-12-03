@@ -179,7 +179,7 @@ class SupervisorApprovalController extends Controller
                 throw ValidationException::withMessages(['status' => 'This request is no longer waiting for a supervisor.']);
             }
 
-            DepartmentRequestApprovals::records($type, $id)->where('status', 'pending')->update([
+            DepartmentRequestApprovals::records($type, $id)->whereIn('status', ['pending', 'waiting'])->update([
                 'status' => 'overridden', 'acted_at' => now(),
                 'remarks' => "Overridden by {$hr}: {$reason}", 'updated_at' => now(),
             ]);
@@ -219,6 +219,9 @@ class SupervisorApprovalController extends Controller
             abort_unless(DepartmentRequestApprovals::canApprove($request->user(), $type), 403, 'Department approval requires View and Edit permission for this request module.');
             $decision = DepartmentRequestApprovals::records($type, $id)->where('user_id', $userId)->first();
             abort_unless($decision, 403, 'You are not an assigned approver for this request.');
+            if (($decision->status ?? '') === 'waiting') {
+                abort(422, 'This request is still with an earlier approval level.');
+            }
             abort_unless($decision->status === 'pending', 422, 'You have already acted on this request.');
             abort_if(
                 (int) DB::table('employees')->where('id', $row->employee_id)->value('user_id') === $userId,
@@ -234,11 +237,9 @@ class SupervisorApprovalController extends Controller
                 throw ValidationException::withMessages(['status' => 'This request was already acted on.']);
             }
 
-            DepartmentRequestApprovals::records($type, $id)->where('id', $decision->id)->update([
-                'status' => $approve ? 'approved' : 'rejected',
-                'acted_at' => now(), 'remarks' => $remarks, 'updated_at' => now(),
-            ]);
-            $complete = ! DepartmentRequestApprovals::records($type, $id)->where('status', '!=', 'approved')->exists();
+            // Level by level (Settings › Approval Workflow)
+            $result = DepartmentRequestApprovals::decide($type, $id, $decision, $approve, $remarks);
+            $complete = $result['complete'] && ! $result['rejected'];
             if ($approve && ! $complete) {
                 return $row;
             }
@@ -273,7 +274,7 @@ class SupervisorApprovalController extends Controller
             'success' => true,
             'message' => $approve
                 ? ($complete ? "{$label} request approved by all department approvers. It now goes to HR."
-                    : 'Your approval was recorded. Waiting for the other department approvers.')
+                    : 'Your approval was recorded. The request moves on when its approval level is complete.')
                 : "{$label} request rejected.",
             'data' => null,
         ]);
@@ -386,7 +387,9 @@ class SupervisorApprovalController extends Controller
                     && ((int) DB::table('employees')->where('id', $row->employee_id)->value('user_id') !== $userId)
                     && DepartmentRequestApprovals::records($type, $row->id)->where('user_id', $userId)->where('status', 'pending')->exists(),
                 'department_approvals' => DepartmentRequestApprovals::records($type, $row->id)
-                    ->get(['approver_name', 'approver_position', 'status', 'acted_at', 'remarks']),
+                    ->orderBy('level')
+                    ->get(['level', 'rule', 'approver_name', 'approver_position', 'status', 'acted_at', 'remarks']),
+                'current_level' => DepartmentRequestApprovals::currentLevel($type, $row->id),
                 'type_label' => self::LABELS[$type],
                 'id' => $row->id,
                 'request_no' => $row->request_no ?? ('OBA-'.str_pad((string) $row->id, 4, '0', STR_PAD_LEFT)),

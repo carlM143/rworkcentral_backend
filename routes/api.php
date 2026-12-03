@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\Admin\SystemSettingController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/ping', function () {
@@ -8,6 +9,9 @@ Route::get('/ping', function () {
         'message' => 'Laravel API is connected!'
     ]);
 });
+
+// Public: system name, maintenance notice and password rules (sign-in pages)
+Route::get('/system-status', [SystemSettingController::class, 'status']);
 
 require __DIR__.'/api/auth.php';
 

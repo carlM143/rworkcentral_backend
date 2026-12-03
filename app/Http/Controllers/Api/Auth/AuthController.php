@@ -5,9 +5,11 @@ namespace App\Http\Controllers\Api\Auth;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Models\User;
+use App\Support\LoginGuard;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
 {
@@ -25,6 +27,11 @@ class AuthController extends Controller
             ->where('email', $credentials['email'])
             ->first();
 
+        // Locked after too many wrong passwords (Settings › System Settings).
+        if ($locked = $this->guard(fn () => LoginGuard::ensureNotLocked($user))) {
+            return $this->refuse($locked, 423, ['locked' => true]);
+        }
+
         // Validate credentials.
         if (
             !$user ||
@@ -33,11 +40,25 @@ class AuthController extends Controller
                 $user->password
             )
         ) {
+            LoginGuard::failed($user);
+
+            // This attempt reached the limit: say so instead of "incorrect".
+            if ($user && ($locked = $this->guard(fn () => LoginGuard::ensureNotLocked($user->fresh())))) {
+                return $this->refuse($locked, 423, ['locked' => true]);
+            }
+
             return response()->json([
                 'success' => false,
                 'message' => 'The provided credentials are incorrect.',
             ], 401);
         }
+
+        // Maintenance mode: only administrators may sign in.
+        if ($blocked = $this->guard(fn () => LoginGuard::ensureNotInMaintenance($user))) {
+            return $this->refuse($blocked, 503, ['maintenance' => true]);
+        }
+
+        LoginGuard::succeeded($user);
 
         // Format user and permissions before creating token.
         $formattedUser = $this->formatUser($user);
@@ -157,6 +178,32 @@ class AuthController extends Controller
                 : null,
 
             'privileges' => $privileges,
+
+            // "Require a new password every N days" (Settings › System Settings)
+            'password_expired' => LoginGuard::passwordExpired($user),
         ];
+    }
+
+    /**
+     * Run a LoginGuard check; return its message when it refuses, or null.
+     */
+    private function guard(callable $check): ?string
+    {
+        try {
+            $check();
+        } catch (ValidationException $e) {
+            return collect($e->errors())->flatten()->first() ?? $e->getMessage();
+        }
+
+        return null;
+    }
+
+    private function refuse(string $message, int $status, array $extra = []): JsonResponse
+    {
+        return response()->json([
+            'success' => false,
+            'message' => $message,
+            ...$extra,
+        ], $status);
     }
 }

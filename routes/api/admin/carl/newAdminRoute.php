@@ -27,6 +27,8 @@ use App\Http\Controllers\Api\Admin\ThirteenthMonthReportController;
 use App\Http\Controllers\Api\Admin\ReportSummaryController;
 use App\Http\Controllers\Api\Admin\WithholdingTaxController;
 use App\Http\Controllers\Api\Admin\WithholdingTaxReportController;
+use App\Http\Controllers\Api\Admin\SystemSettingController;
+use App\Http\Controllers\Api\Admin\ApprovalWorkflowController;
 
 // ============================================
 // WORK FROM HOME: REQUESTS
@@ -264,3 +266,23 @@ Route::post('payroll/thirteenth-month', [\App\Http\Controllers\Api\Admin\Payroll
 
 Route::get('reports/withholding-tax', [WithholdingTaxReportController::class, 'index'])
     ->middleware('privilege:reports,withholding_tax.view');   
+
+
+   
+// ============================================
+// SETTINGS: SYSTEM SETTINGS
+// ============================================
+
+Route::get('settings/system', [SystemSettingController::class, 'show'])
+    ->middleware('privilege:settings,system.view');
+Route::put('settings/system', [SystemSettingController::class, 'update'])
+    ->middleware('privilege:settings,system.edit');
+Route::patch('system-users/{user}/unlock', [\App\Http\Controllers\Api\Admin\SystemUserController::class, 'unlock'])
+    ->middleware('privilege:settings,users.edit'); 
+
+Route::get('settings/approval-workflows', [ApprovalWorkflowController::class, 'index'])
+    ->middleware('privilege:settings,system.view');
+Route::get('settings/approval-workflows/{department}', [ApprovalWorkflowController::class, 'show'])
+    ->middleware('privilege:settings,system.view');
+Route::put('settings/approval-workflows/{department}', [ApprovalWorkflowController::class, 'update'])
+    ->middleware('privilege:settings,system.edit');    

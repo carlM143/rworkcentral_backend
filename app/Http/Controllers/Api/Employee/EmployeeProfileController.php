@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api\Employee;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Employee\UpdateContactRequest;
 use App\Http\Requests\Employee\UpdatePasswordRequest;
+use App\Support\LoginGuard;
+use App\Support\SystemSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -143,6 +145,13 @@ class EmployeeProfileController extends Controller
     {
         $user = $request->user();
 
+        // Password rules from Settings › System Settings
+        $request->validate([
+            'password' => ['required', 'confirmed', 'different:current_password', SystemSettings::passwordRule()],
+        ], [
+            'password.different' => 'The new password must be different from the current one.',
+        ]);
+
         if (! Hash::check($request->current_password, $user->password)) {
             return response()->json([
                 'success' => false,
@@ -153,6 +162,7 @@ class EmployeeProfileController extends Controller
         $user->update([
             'password' => Hash::make($request->password),
         ]);
+        LoginGuard::passwordChanged($user);
 
         return response()->json([
             'success' => true,
