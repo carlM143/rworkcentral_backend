@@ -211,7 +211,8 @@ class SupervisorApprovalController extends Controller
         $table = self::TABLES[$type];
 
         $complete = false;
-        $row = DB::transaction(function () use ($type, $table, $id, $userId, $approve, $remarks, &$complete, $request) {
+        $nextLevel = null;
+        $row = DB::transaction(function () use ($type, $table, $id, $userId, $approve, $remarks, &$complete, &$nextLevel, $request) {
             $row = DB::table($table)->where('id', $id)->lockForUpdate()->first();
 
             abort_unless($row, 404, 'Request not found.');
@@ -240,6 +241,9 @@ class SupervisorApprovalController extends Controller
             // Level by level (Settings › Approval Workflow)
             $result = DepartmentRequestApprovals::decide($type, $id, $decision, $approve, $remarks);
             $complete = $result['complete'] && ! $result['rejected'];
+            $nextLevel = $result['next_level'] !== null && $result['next_level'] !== (int) ($decision->level ?? 1)
+                ? $result['next_level']
+                : null;
             if ($approve && ! $complete) {
                 return $row;
             }
@@ -266,6 +270,8 @@ class SupervisorApprovalController extends Controller
 
         if (! $approve || $complete) {
             $this->notifyAfter($type, $row, $approve, $remarks, $userId);
+        } elseif ($nextLevel) {
+            $this->notifyNextLevel($type, $row, $nextLevel);
         }
 
         $label = self::LABELS[$type];
@@ -307,6 +313,36 @@ class SupervisorApprovalController extends Controller
             message: "{$number} was rejected by {$head}. Reason: {$remarks}",
             level: 'warning',
         );
+    }
+
+    /** The next approval level's approvers: it is their turn now. */
+    private function notifyNextLevel(string $type, object $row, int $level): void
+    {
+        $label = self::LABELS[$type];
+        $number = $row->request_no ?? ('#'.$row->id);
+        $employee = $this->employeeName((int) $row->employee_id);
+        $users = \App\Models\User::query()
+            ->whereIn('id', DepartmentRequestApprovals::pendingUserIds($type, (int) $row->id))
+            ->get();
+
+        if ($users->isEmpty()) {
+            return;
+        }
+
+        try {
+            \Illuminate\Support\Facades\Notification::send($users, new \App\Notifications\SystemNotification([
+                'category' => 'request',
+                'level' => 'info',
+                'title' => "{$label} request for your approval",
+                'message' => "{$employee}'s {$label} request {$number} passed the previous approval level. Please approve or reject it (Level {$level}).",
+                'url' => DepartmentRequestApprovals::approvalUrl($type),
+                'actor' => auth()->user()?->name,
+                'subject_type' => null,
+                'subject_id' => null,
+            ]));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Next level approval notification failed.', ['error' => $e->getMessage()]);
+        }
     }
 
     private static function adminUrl(string $type): string
@@ -477,3 +513,5 @@ class SupervisorApprovalController extends Controller
         return $e ? trim($e->firstname.' '.$e->lastname) : 'An employee';
     }
 }
+
+

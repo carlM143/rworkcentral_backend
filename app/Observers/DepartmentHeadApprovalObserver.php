@@ -32,11 +32,10 @@ class DepartmentHeadApprovalObserver
             return;
         }
 
-        $head = DepartmentHead::approverUserIdFor((int) $request->employee_id);
-        $needsSupervisor = $head || DepartmentHead::supervisorUserIds() !== [];
-
-        $request->dept_head_id = $head;                       // null = any supervisor
-        $request->dept_head_status = $needsSupervisor ? 'pending' : 'skipped';
+        // Decided in created(): "pending" when Settings › Approval Workflow finds
+        // approvers for this request, otherwise "skipped" (straight to HR).
+        $request->dept_head_id = null;
+        $request->dept_head_status = 'pending';
     }
 
     public function created(Model $request): void
@@ -65,18 +64,19 @@ class DepartmentHeadApprovalObserver
         $employee = DB::table('employees')->where('id', $request->employee_id)->first(['firstname', 'lastname', 'user_id']);
         $name = $employee ? trim($employee->firstname.' '.$employee->lastname) : 'An employee';
 
-        $recipients = $type
-            ? DepartmentRequestApprovals::records($type, $request->id)->pluck('user_id')->map(fn ($id) => (int) $id)->all()
-            : ($request->dept_head_id
-            ? [(int) $request->dept_head_id]
-            : array_diff(DepartmentHead::supervisorUserIds(), [(int) ($employee->user_id ?? 0)]));
+        if (! $type) {
+            return;
+        }
+
+        // Only Level 1 now; later levels are notified when their turn comes.
+        $recipients = DepartmentRequestApprovals::pendingUserIds($type, $request->id);
 
         $this->notify($recipients, [
             'category' => 'request',
             'level' => 'info',
             'title' => "{$label} request for your approval",
-            'message' => "{$name} filed {$request->request_no}. Please approve or reject it.",
-            'url' => '/admin/approvals/for-my-approval',
+            'message' => "{$name} filed {$request->request_no}. Please approve or reject it in the Approval Center.",
+            'url' => DepartmentRequestApprovals::approvalUrl($type),
         ]);
     }
 
@@ -95,12 +95,8 @@ class DepartmentHeadApprovalObserver
             return;
         }
 
-        $who = $request->dept_head_id
-            ? (DepartmentHead::nameOfUser($request->dept_head_id) ?? 'the supervisor')
-            : 'a supervisor';
-
         throw ValidationException::withMessages([
-            'status' => "Waiting for {$who} to approve this request first (For My Approval). To approve it anyway, approve with override.",
+            'status' => 'This request is still waiting for its department approvers (Settings › Approval Workflow). Use "Skip department approval" to approve it now.',
         ]);
     }
 
