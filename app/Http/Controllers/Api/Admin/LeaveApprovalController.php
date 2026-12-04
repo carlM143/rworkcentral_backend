@@ -20,6 +20,9 @@ use Throwable;
 
 class LeaveApprovalController extends Controller
 {
+    /** Department approvals of the listed requests, loaded once (request_id => rows). */
+    private ?Collection $approvalRows = null;
+
     public function index(Request $request): JsonResponse
     {
         abort_unless($request->user()->hasPrivilege('approvals', 'leaves.view'), 403, 'You are not authorized to view leave requests.');
@@ -49,8 +52,17 @@ class LeaveApprovalController extends Controller
                 'approver:id,name,email',
             ])
             ->latest('id')
-            ->get()
-            ->map(fn (LeaveRequest $leaveRequest): array => $this->formatRequest($leaveRequest));
+            ->get();
+
+        // One query for every request's department approvals (instead of several per row)
+        $this->approvalRows = DB::table('department_request_approvals')
+            ->where('request_type', 'leave')
+            ->whereIn('request_id', $requests->pluck('id'))
+            ->orderBy('level')->orderBy('id')
+            ->get(['request_id', 'user_id', 'level', 'rule', 'approver_name', 'approver_position', 'status', 'acted_at', 'remarks'])
+            ->groupBy('request_id');
+
+        $requests = $requests->map(fn (LeaveRequest $leaveRequest): array => $this->formatRequest($leaveRequest));
 
         return response()->json([
             'success' => true,
@@ -721,12 +733,10 @@ class LeaveApprovalController extends Controller
             // Supervisor (first-level) approval, for the "Supervisor" column
             'dept_head_status' => $request->dept_head_status ?? 'skipped',
             'dept_head_id' => $request->dept_head_id,
-            'department_approvals' => DepartmentRequestApprovals::records('leave', $request->id)
-                ->orderBy('level')->orderBy('id')
-                ->get(['user_id', 'level', 'rule', 'approver_name', 'approver_position', 'status', 'acted_at', 'remarks']),
-            'current_level' => DepartmentRequestApprovals::currentLevel('leave', $request->id),
+            'department_approvals' => $approvals = $this->approvalsOf($request->id),
+            'current_level' => ($level = $approvals->where('status', 'pending')->min('level')) === null ? null : (int) $level,
             // The signed-in user's turn as a department approver
-            'my_approval' => $this->myApproval($request),
+            'my_approval' => $this->myApproval($request, $approvals),
 
             'employee' => [
                 'id' => $request->employee?->id,
@@ -785,17 +795,27 @@ class LeaveApprovalController extends Controller
         ];
     }
 
+    /** Department approvals of one request (from the list's single query when available). */
+    private function approvalsOf(int $requestId): Collection
+    {
+        if ($this->approvalRows !== null) {
+            return $this->approvalRows->get($requestId, collect())->values();
+        }
+
+        return DepartmentRequestApprovals::records('leave', $requestId)
+            ->orderBy('level')->orderBy('id')
+            ->get(['request_id', 'user_id', 'level', 'rule', 'approver_name', 'approver_position', 'status', 'acted_at', 'remarks']);
+    }
+
     /** The signed-in user's department approval of this request, if it is their turn. */
-    private function myApproval(LeaveRequest $leave): ?array
+    private function myApproval(LeaveRequest $leave, Collection $approvals): ?array
     {
         $userId = request()->user()?->id;
         if (! $userId || $leave->status !== 'pending' || ($leave->dept_head_status ?? null) !== 'pending') {
             return null;
         }
 
-        $record = DepartmentRequestApprovals::records('leave', $leave->id)
-            ->where('user_id', $userId)
-            ->first(['level', 'rule', 'status']);
+        $record = $approvals->firstWhere('user_id', $userId);
 
         if (! $record) {
             return null;

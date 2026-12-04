@@ -5,6 +5,18 @@ namespace App\Support;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * Department approvals of a request, before HR's final approval.
+ *
+ * When the requester's department is set up in Settings › Approval Workflow,
+ * approvers come from its levels (by position), level by level:
+ *   level 1 records are "pending", later levels "waiting";
+ *   a level is done when one ("any") or every ("all") approver approved;
+ *   then the next level becomes "pending". Any rejection rejects the request.
+ *
+ * Departments not set up in Approval Workflow have no department step:
+ * their requests go straight to HR.
+ */
 class DepartmentRequestApprovals
 {
     public static function canApprove(User $user, string $type): bool
@@ -36,34 +48,9 @@ class DepartmentRequestApprovals
         $department = DepartmentHead::departmentOf((int) $request->employee_id);
         $flow = ApprovalWorkflow::for($department, $type);
 
+        // Not set up in Approval Workflow: no department step, straight to HR.
         if ($flow !== null) {
             self::initializeFromWorkflow($type, $request, $department, $flow);
-            return;
-        }
-
-        // Not set up in Approval Workflow: Departments › Request Approvers
-        $employees = DB::table('department_approvers as assignments')
-            ->join('employees', 'employees.id', '=', 'assignments.employee_id')
-            ->where('assignments.department_id', $department)
-            ->where('employees.status', true)
-            ->where('employees.id', '!=', $request->employee_id)
-            ->get(['employees.id', 'employees.user_id', 'employees.firstname', 'employees.lastname']);
-        foreach ($employees as $employee) {
-            $user = User::find($employee->user_id);
-            if (! $user || ! self::canApprove($user, $type)
-                || DepartmentHead::departmentOf((int) $employee->id) !== $department) {
-                continue;
-            }
-            $position = DB::table('employments')->leftJoin('positions', 'positions.id', '=', 'employments.position_id')
-                ->where('employments.employee_id', $employee->id)->orderByDesc('employments.id')->value('positions.position');
-            self::records($type, $request->id)->insert([
-                'request_type' => $type, 'request_id' => $request->id,
-                'department_id' => $department, 'level' => 1, 'rule' => 'all',
-                'employee_id' => $employee->id,
-                'user_id' => $user->id, 'approver_name' => trim($employee->firstname.' '.$employee->lastname),
-                'approver_position' => $position, 'status' => 'pending',
-                'created_at' => now(), 'updated_at' => now(),
-            ]);
         }
     }
 
@@ -98,6 +85,26 @@ class DepartmentRequestApprovals
                 ]);
             }
         }
+    }
+
+    /** User ids of the approvers whose turn it is (status "pending"). */
+    public static function pendingUserIds(string $type, int $id): array
+    {
+        return self::records($type, $id)->where('status', 'pending')
+            ->pluck('user_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
+    }
+
+    /** Approval Center page of a request type. */
+    public static function approvalUrl(string $type): string
+    {
+        return match ($type) {
+            'leave' => '/admin/approvals/leaves',
+            'overtime' => '/admin/approvals/overtime',
+            'undertime' => '/admin/approvals/undertime',
+            'wfh' => '/admin/wfh/requests',
+            'oba' => '/admin/approvals/oba-request',
+            default => '/admin',
+        };
     }
 
     /** Level now waiting for decisions, or null when every level is done. */

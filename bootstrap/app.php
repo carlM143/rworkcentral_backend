@@ -18,6 +18,8 @@ return Application::configure(basePath: dirname(__DIR__))
 
         // Settings › System Settings: maintenance mode and password expiry
         $middleware->api(append: [
+            // Response time and query count on every API call (finds slow pages)
+            \App\Http\Middleware\LogSlowRequests::class,
             \App\Http\Middleware\EnsureNotInMaintenance::class,
             \App\Http\Middleware\EnsurePasswordNotExpired::class,
         ]);
