@@ -46,7 +46,10 @@ return new class extends Migration
 
             // New statuses "waiting" (later level) and "skipped" (another approver
             // of an "any one" level approved first): make sure status is a string.
-            DB::statement("ALTER TABLE department_request_approvals MODIFY status VARCHAR(20) NOT NULL DEFAULT 'pending'");
+            // MySQL only: SQLite (tests) has no MODIFY and does not enforce column types anyway
+            if (DB::getDriverName() === 'mysql') {
+                DB::statement("ALTER TABLE department_request_approvals MODIFY status VARCHAR(20) NOT NULL DEFAULT 'pending'");
+            }
         }
     }
 

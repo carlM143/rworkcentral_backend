@@ -135,7 +135,8 @@ class TimeLogTest extends TestCase
 
         $response->assertOk()
             ->assertJsonCount(1, 'data')
-            ->assertJsonPath('data.0.work_date', '2026-10-15T00:00:00.000000Z');
+            // Plain date: an ISO date in UTC put Manila logs on the previous day
+            ->assertJsonPath('data.0.work_date', '2026-10-15');
     }
 
     public function test_employee_can_fetch_today_time_log(): void

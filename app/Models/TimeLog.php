@@ -33,7 +33,10 @@ class TimeLog extends Model
     protected function casts(): array
     {
         return [
-            'work_date' => 'date',
+            // Plain date in JSON ("2026-11-23"). The default ISO form is converted to UTC
+            // ("2026-11-22T16:00:00Z" in Asia/Manila), so screens reading the first 10
+            // characters showed every attendance record one day early.
+            'work_date' => 'date:Y-m-d',
             'time_in' => 'datetime',
             'time_out' => 'datetime',
             'break_out' => 'datetime',
