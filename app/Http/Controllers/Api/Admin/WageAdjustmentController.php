@@ -11,6 +11,22 @@ use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
+/**
+ * Compensation › Wage Adjustments: salary increases created from wage
+ * orders, kept apart from the manual Salary Adjustments list.
+ *
+ * Approving, rejecting and applying use the same rules as Salary
+ * Adjustments (SalaryAdjustmentController), so there is one set of rules
+ * and one history of salary changes.
+ *
+ * Approving also applies the adjustment when its effective date has
+ * arrived, so Salary Rates show the new basic salary at once. Adjustments
+ * with a future date are applied on that date by
+ * `php artisan wage-adjustments:apply-due` (scheduled daily).
+ *
+ *   GET   /admin/wage-adjustments?wage_order_id=&status=&department_id=&search=
+ *   PATCH /admin/wage-adjustments/bulk   { action: approve|reject|apply, ids: [] }
+ */
 class WageAdjustmentController extends Controller
 {
     public function index(Request $request): JsonResponse
@@ -121,6 +137,11 @@ class WageAdjustmentController extends Controller
         ]);
     }
 
+    /**
+     * Approve, reject or apply several wage adjustments at once.
+     * Each one goes through SalaryAdjustmentController, so the usual checks
+     * apply (status, effective date, salary unchanged since filing).
+     */
     public function bulk(Request $request, SalaryAdjustmentController $salaryAdjustments): JsonResponse
     {
         $validated = $request->validate([
@@ -137,6 +158,8 @@ class WageAdjustmentController extends Controller
 
         $done = [];
         $failed = [];
+        $applied = 0;
+        $waiting = 0;
 
         foreach ($items as $item) {
             $name = trim(($item->employee?->firstname ?? '').' '.($item->employee?->lastname ?? ''));
@@ -148,6 +171,20 @@ class WageAdjustmentController extends Controller
                     'apply' => $salaryAdjustments->apply($request, $item),
                 };
                 $done[] = ['id' => $item->id, 'name' => $name];
+
+                // Approved and already effective: update the salary now.
+                if ($validated['action'] === 'approve') {
+                    if ($item->effective_date->toDateString() <= today()->toDateString()) {
+                        try {
+                            $salaryAdjustments->apply($request, $item->fresh());
+                            $applied++;
+                        } catch (HttpExceptionInterface $e) {
+                            $failed[] = ['id' => $item->id, 'name' => $name, 'reason' => 'Approved, but not applied: '.$e->getMessage()];
+                        }
+                    } else {
+                        $waiting++;
+                    }
+                }
             } catch (HttpExceptionInterface $e) {
                 $failed[] = ['id' => $item->id, 'name' => $name, 'reason' => $e->getMessage()];
             } catch (ValidationException $e) {
@@ -160,10 +197,16 @@ class WageAdjustmentController extends Controller
 
         $verb = ['approve' => 'approved', 'reject' => 'rejected', 'apply' => 'applied'][$validated['action']];
 
+        $message = count($done)." adjustment(s) {$verb}";
+        if ($validated['action'] === 'approve') {
+            $message .= " ({$applied} applied to Salary Rates".($waiting ? ", {$waiting} will apply on their effective date" : '').')';
+        }
+        $message .= $failed ? ', '.count($failed).' not changed.' : '.';
+
         return response()->json([
             'success' => true,
-            'message' => count($done)." adjustment(s) {$verb}".($failed ? ', '.count($failed).' not changed.' : '.'),
-            'data' => ['done' => $done, 'failed' => $failed],
+            'message' => $message,
+            'data' => ['done' => $done, 'failed' => $failed, 'applied' => $applied, 'waiting' => $waiting],
         ]);
     }
 }
