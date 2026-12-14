@@ -60,6 +60,18 @@ class EmployeeWfhRequestController extends Controller
                 $docSummary = $this->documents->formatSummary($record);
                 $days = $this->documents->formatDays($record);
 
+                $supervisorDisplay = \App\Support\DepartmentRequestApprovals::resolveSupervisorDisplay(
+                    employeeId: (int) $record->employee_id,
+                    requestId: (int) $record->id,
+                    type: 'wfh',
+                    storedName: $record->supervisor_name,
+                );
+
+                $deptApprovals = \App\Support\DepartmentRequestApprovals::records('wfh', $record->id)
+                    ->orderBy('level')
+                    ->orderBy('id')
+                    ->get(['user_id', 'level', 'approver_name', 'approver_position', 'status', 'acted_at', 'remarks']);
+
                 return [
                     'id' => $record->id,
                     'request_no' => $record->request_no,
@@ -74,7 +86,9 @@ class EmployeeWfhRequestController extends Controller
                     'working_days' => $details['working_days'],
                     'rest_days' => $details['rest_days'],
                     'reason' => $record->reason,
-                    'supervisor_name' => $record->supervisor_name,
+                    'supervisor_name' => $supervisorDisplay,
+                    'dept_head_status' => $record->dept_head_status ?? 'skipped',
+                    'department_approvals' => $deptApprovals,
                     'request_date' => $record->request_date?->toDateString(),
                     'status' => $record->status,
                     'remarks' => $record->remarks,
@@ -564,10 +578,10 @@ class EmployeeWfhRequestController extends Controller
                     ]);
                 }
 
-                $isApproved = $tracker->supervisor_status === 'approved' || $tracker->status === 'accepted';
+                $isApproved = $tracker->status === 'accepted';
                 if (! $isApproved || $tracker->status === 'voided') {
                     throw ValidationException::withMessages([
-                        'status' => 'Remarks / Output / Progress can only be entered after your submitted tasks are approved.',
+                        'status' => 'Remarks / Output / Progress can only be entered after your Activity Log is fully approved by both Supervisor and HR.',
                     ]);
                 }
 

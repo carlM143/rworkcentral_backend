@@ -28,6 +28,8 @@ class WfhTracker extends Model
         'total_worked_minutes',
         'entries_edited_by',
         'entries_edited_at',
+        'progress_verified_by',
+        'progress_verified_at',
         'submitted_at',
         'reviewed_at',
     ];
@@ -41,6 +43,7 @@ class WfhTracker extends Model
             'supervisor_reviewed_at' => 'datetime',
             'total_worked_minutes' => 'integer',
             'entries_edited_at' => 'datetime',
+            'progress_verified_at' => 'datetime',
             'submitted_at' => 'datetime',
             'reviewed_at' => 'datetime',
         ];
@@ -69,6 +72,11 @@ class WfhTracker extends Model
     public function entriesEditedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'entries_edited_by');
+    }
+
+    public function progressVerifiedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'progress_verified_by');
     }
 
     public function images(): HasMany

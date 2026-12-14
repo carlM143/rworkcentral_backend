@@ -175,4 +175,90 @@ class DepartmentRequestApprovals
 
         return $flow === null || $flow['hr_final'];
     }
+
+    /**
+     * Resolve the real display name(s) of the Supervisor / Department Approver(s)
+     * for an employee's request:
+     *   1. Snapshotted department_request_approvals for the request
+     *   2. Approval Workflow approvers for the department & request type
+     *   3. Active department_approvers for the department
+     *   4. Department Head (departments.head_employee_id)
+     *   5. Stored custom name (if not the generic placeholder)
+     *   6. Fallback: "Human Resources (Direct to HR)"
+     */
+    public static function resolveSupervisorDisplay(
+        int $employeeId,
+        ?int $requestId = null,
+        string $type = 'wfh',
+        ?string $storedName = null,
+    ): string {
+        if ($requestId) {
+            $snapshotted = self::records($type, $requestId)
+                ->orderBy('level')
+                ->orderBy('id')
+                ->pluck('approver_name')
+                ->map(fn ($n) => trim((string) $n))
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+
+            if ($snapshotted !== []) {
+                return implode(', ', $snapshotted);
+            }
+        }
+
+        $deptId = DepartmentHead::departmentOf($employeeId);
+
+        if ($deptId) {
+            $flow = ApprovalWorkflow::for($deptId, $type);
+            if ($flow !== null && ($flow['requires_approval'] ?? false)) {
+                $names = [];
+                foreach ($flow['levels'] ?? [] as $level) {
+                    foreach (ApprovalWorkflow::approversOf($level, $employeeId) as $emp) {
+                        $full = trim(($emp->firstname ?? '').' '.($emp->lastname ?? ''));
+                        if ($full !== '') {
+                            $names[] = $full;
+                        }
+                    }
+                }
+                $names = array_values(array_unique($names));
+                if ($names !== []) {
+                    return implode(', ', $names);
+                }
+            }
+
+            $deptApprovers = DB::table('department_approvers as da')
+                ->join('employees as e', 'e.id', '=', 'da.employee_id')
+                ->where('da.department_id', $deptId)
+                ->where('e.status', true)
+                ->where('e.id', '!=', $employeeId)
+                ->get(['e.firstname', 'e.lastname'])
+                ->map(fn ($e) => trim($e->firstname.' '.$e->lastname))
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+
+            if ($deptApprovers !== []) {
+                return implode(', ', $deptApprovers);
+            }
+
+            $headEmployeeId = DB::table('departments')->where('id', $deptId)->value('head_employee_id');
+            if ($headEmployeeId && (int) $headEmployeeId !== $employeeId) {
+                $head = DB::table('employees')->where('id', $headEmployeeId)->first(['firstname', 'lastname']);
+                $headName = trim(($head?->firstname ?? '').' '.($head?->lastname ?? ''));
+                if ($headName !== '') {
+                    return $headName;
+                }
+            }
+        }
+
+        $cleanStored = trim((string) ($storedName ?? ''));
+        if ($cleanStored !== '' && strcasecmp($cleanStored, 'HR / Department Approver') !== 0) {
+            return $cleanStored;
+        }
+
+        return 'Human Resources (Direct to HR)';
+    }
 }

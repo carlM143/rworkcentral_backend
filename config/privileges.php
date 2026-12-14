@@ -250,7 +250,8 @@ return [
             'icon' => 'house',
             'features' => [
                 'requests' => ['label' => 'WFH Requests', 'actions' => ['view', 'create', 'edit', 'approve'], 'notes' => 'Edit = assigned department approval. Approve = final HR approval.'],
-                'documents' => ['label' => 'WFH Document Review', 'actions' => ['view', 'approve']],
+                'documents' => ['label' => 'WFH Activity Log Review', 'actions' => ['view', 'edit', 'approve'], 'notes' => 'Edit = edit/add tasks & supervisor task plan approval. Approve = final HR attendance posting.'],
+                'progress' => ['label' => 'WFH Progress Monitoring', 'actions' => ['view', 'approve'], 'notes' => 'View = monitor task progress & proofs. Approve = verify & post final attendance.'],
             ],
         ],
 

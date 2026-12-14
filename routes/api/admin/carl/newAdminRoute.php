@@ -56,6 +56,8 @@ Route::patch('wfh-trackers/{wfhTracker}/supervisor-approve', [WfhDocumentControl
 Route::patch('wfh-trackers/{wfhTracker}/supervisor-return', [WfhDocumentController::class, 'supervisorReturn']);
 Route::patch('wfh-trackers/{wfhTracker}/accept', [WfhDocumentController::class, 'accept']);
 Route::patch('wfh-trackers/{wfhTracker}/return', [WfhDocumentController::class, 'returnDay']);
+Route::patch('wfh-trackers/{wfhTracker}/verify-progress', [WfhDocumentController::class, 'verifyProgress']);
+Route::patch('wfh-trackers/{wfhTracker}/decline-progress', [WfhDocumentController::class, 'declineProgress']);
 
 // ============================================
 // DRIVERS

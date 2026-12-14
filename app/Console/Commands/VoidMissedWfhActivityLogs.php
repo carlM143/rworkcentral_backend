@@ -2,6 +2,8 @@
 
 namespace App\Console\Commands;
 
+use App\Models\TimeLog;
+use App\Models\WfhActivityLogEntry;
 use App\Models\WfhTracker;
 use App\Models\WorkFromHome;
 use App\Services\WfhScheduleService;
@@ -12,7 +14,7 @@ class VoidMissedWfhActivityLogs extends Command
 {
     protected $signature = 'wfh:void-missed-logs {--date= : Optional YYYY-MM-DD date to check (defaults to all due dates up to today in Asia/Manila)}';
 
-    protected $description = 'Automatically mark unsubmitted or draft WFH Daily Activity Logs past each employee\'s scheduled Time Out as voided (preserving returned logs).';
+    protected $description = 'Automatically void/decline WFH Daily Activity Logs past each employee\'s scheduled Time Out when unsubmitted or missing required Progress & Proof attachments (preserving returned logs).';
 
     public function handle(WfhScheduleService $schedule): int
     {
@@ -27,7 +29,7 @@ class VoidMissedWfhActivityLogs extends Command
             ->with([
                 'employee.latestEmployment.workSchedule.days',
                 'employee.employments.workSchedule.days',
-                'trackers',
+                'trackers.entries',
             ])
             ->get();
 
@@ -57,13 +59,44 @@ class VoidMissedWfhActivityLogs extends Command
 
                 /** @var WfhTracker|null $tracker */
                 $tracker = $trackersByDate->get($date);
+                $cutoffLabel = $cutoff->format('g:i A');
 
-                // Edge case: NEVER void returned, submitted, accepted, or already-voided logs
-                if ($tracker && in_array($tracker->status, ['submitted', 'accepted', 'returned', 'voided'], true)) {
+                // Edge case: NEVER void returned, submitted (awaiting approval), or already-voided logs
+                if ($tracker && in_array($tracker->status, ['submitted', 'returned', 'voided'], true)) {
                     continue;
                 }
 
-                $cutoffLabel = $cutoff->format('g:i A');
+                // If approved/accepted, auto-decline ONLY if any logged task is missing Progress or Proof attachment
+                if ($tracker && $tracker->status === 'accepted') {
+                    $loggedEntries = $tracker->entries->filter(
+                        fn (WfhActivityLogEntry $e): bool => trim((string) $e->task_description) !== ''
+                    );
+                    $missingProofOrProgress = $loggedEntries->contains(
+                        fn (WfhActivityLogEntry $e): bool => trim((string) ($e->remarks_output ?? '')) === ''
+                            || empty($e->progress_proof_path)
+                    );
+
+                    if (! $missingProofOrProgress) {
+                        continue;
+                    }
+
+                    $reason = "Automatically declined: Missing required Progress & Proof attachment(s) before your scheduled Time Out ({$cutoffLabel}).";
+                    $tracker->update([
+                        'status' => 'voided',
+                        'remarks' => $reason,
+                    ]);
+
+                    // Remove WFH attendance record so incomplete/unproven WFH is not credited to payroll
+                    TimeLog::query()
+                        ->where('employee_id', $wfh->employee_id)
+                        ->whereDate('work_date', $date)
+                        ->where('source', 'wfh')
+                        ->delete();
+
+                    $voidedCount++;
+                    continue;
+                }
+
                 $reason = "Automatically voided: WFH Daily Activity Log was not submitted before your scheduled Time Out ({$cutoffLabel}).";
 
                 if ($tracker) {
@@ -85,7 +118,7 @@ class VoidMissedWfhActivityLogs extends Command
             }
         }
 
-        $this->info("Voided {$voidedCount} missed WFH Daily Activity Log(s) past scheduled Time Out.");
+        $this->info("Voided/declined {$voidedCount} WFH Daily Activity Log(s) past scheduled Time Out.");
 
         return self::SUCCESS;
     }

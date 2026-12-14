@@ -5,12 +5,15 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\TimeLog;
+use App\Models\User;
 use App\Models\WfhActivityLogEntry;
 use App\Models\WfhTracker;
 use App\Models\WorkFromHome;
 use App\Services\NotificationService;
 use App\Services\WfhScheduleService;
+use App\Support\ApprovalWorkflow;
 use App\Support\DepartmentHead;
+use App\Support\DepartmentRequestApprovals;
 use App\Support\PrivilegeCatalog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -67,8 +70,8 @@ class WfhDocumentController extends Controller
                     fn (array $e): bool => trim((string) ($e['task_description'] ?? '')) !== ''
                 ));
 
-                // Include days that have tasks logged or were approved/submitted
-                if ($loggedEntries === [] && ! in_array($day['status'], ['submitted', 'accepted'], true)) {
+                // Only monitor fully approved Activity Logs (and auto-declined/voided ones)
+                if (! in_array($day['status'], ['accepted', 'voided'], true)) {
                     continue;
                 }
 
@@ -105,6 +108,8 @@ class WfhDocumentController extends Controller
                     'remarks' => $day['remarks'],
                     'entries_edited_by' => $day['entries_edited_by'] ?? null,
                     'entries_edited_at' => $day['entries_edited_at'] ?? null,
+                    'progress_verified_by' => $day['progress_verified_by'] ?? null,
+                    'progress_verified_at' => $day['progress_verified_at'] ?? null,
                     'end_of_day_summary' => $day['end_of_day_summary'],
                     'employee_certified' => $day['employee_certified'],
                     'certified_at' => $day['certified_at'],
@@ -114,6 +119,8 @@ class WfhDocumentController extends Controller
                     'tasks_with_progress' => $withProgress,
                     'tasks_with_proof' => $withProof,
                     'last_progress_at' => $timestamps[0] ?? null,
+                    'has_department_approvers' => $this->hasDepartmentApproversFor($wfh->employee_id, $wfh->id),
+                    'is_assigned_supervisor' => $this->isAssignedSupervisorFor(auth()->user(), $wfh),
                     'entries' => $loggedEntries,
                 ];
             }
@@ -439,6 +446,15 @@ class WfhDocumentController extends Controller
                 ]);
             }
 
+            if (
+                $this->hasDepartmentApproversFor($parent->employee_id, $parent->id)
+                && ! $this->isAssignedSupervisorFor($request->user(), $parent)
+            ) {
+                throw ValidationException::withMessages([
+                    'supervisor_status' => 'Waiting for the employee\'s assigned Supervisor to approve ("Noted by") first.',
+                ]);
+            }
+
             $record->update([
                 'supervisor_status' => 'approved',
                 'supervisor_approved_by' => $request->user()->id,
@@ -564,7 +580,149 @@ class WfhDocumentController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'WFH Daily Activity Log verified by HR and posted to attendance.',
+            'message' => 'WFH Activity Log approved. The employee can now submit sequential Progress & Proof on their Dashboard; attendance will be posted after HR reviews the completed proofs.',
+            'data' => $this->freshDetail($tracker->work_from_home_id),
+        ]);
+    }
+
+    /**
+     * Stage 3 — Final Progress & Proof Review (WFH Progress Monitoring):
+     * HR/Admin reviews all submitted Progress & Proof attachments and posts final attendance to time_logs.
+     */
+    public function verifyProgress(Request $request, WfhTracker $wfhTracker): JsonResponse
+    {
+        $roleName = mb_strtolower(trim((string) ($request->user()?->role?->name ?? '')));
+        if ($roleName === 'supervisor') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only HR or Administrator can perform final proof verification and post attendance.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'remarks' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $tracker = DB::transaction(function () use ($request, $wfhTracker, $validated): WfhTracker {
+            $parent = WorkFromHome::whereKey($wfhTracker->work_from_home_id)->lockForUpdate()->firstOrFail();
+            if ($parent->status !== 'approved') {
+                throw ValidationException::withMessages(['status' => 'Only approved WFH requests can be verified.']);
+            }
+
+            $record = WfhTracker::query()->with('entries')->lockForUpdate()->findOrFail($wfhTracker->id);
+            if ($record->status !== 'accepted') {
+                throw ValidationException::withMessages([
+                    'status' => 'The Activity Log must be approved first before verifying progress & proofs.',
+                ]);
+            }
+
+            if ($record->progress_verified_at !== null) {
+                throw ValidationException::withMessages([
+                    'status' => 'Progress & proofs for this WFH day have already been verified and posted to attendance.',
+                ]);
+            }
+
+            $loggedEntries = $record->entries->filter(
+                fn (WfhActivityLogEntry $e): bool => trim((string) $e->task_description) !== ''
+            );
+            $completedEntries = $loggedEntries->filter(
+                fn (WfhActivityLogEntry $e): bool => trim((string) ($e->remarks_output ?? '')) !== ''
+                    && ! empty($e->progress_proof_path)
+            );
+
+            if ($loggedEntries->isEmpty() || $completedEntries->count() < $loggedEntries->count()) {
+                throw ValidationException::withMessages([
+                    'entries' => "Cannot verify yet: only {$completedEntries->count()} of {$loggedEntries->count()} task(s) have Progress & Proof submitted.",
+                ]);
+            }
+
+            $remarks = $validated['remarks'] ?? null;
+            $record->update([
+                'progress_verified_by' => $request->user()->id,
+                'progress_verified_at' => now(),
+                'remarks' => $remarks ?? $record->remarks,
+            ]);
+
+            $this->recordAttendance($record, $remarks);
+
+            return $record;
+        });
+
+        $parent = WorkFromHome::with('employee:id,user_id')->find($tracker->work_from_home_id);
+        if ($parent?->employee?->user_id) {
+            app(NotificationService::class)->toUsers(
+                userIds: [$parent->employee->user_id],
+                category: 'request',
+                title: 'WFH Progress Verified & Attendance Posted',
+                message: "Your WFH Progress & Proofs for ".$tracker->date_attendance->format('M j, Y')
+                    ." ({$parent->request_no}) were verified by {$request->user()->name} and posted to your attendance.",
+                level: 'success',
+                url: '/employee/attendance',
+                subjectType: 'wfh',
+                subjectId: $parent->id,
+            );
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'WFH Progress & Proofs verified and final attendance posted to Time Logs.',
+            'data' => $this->freshDetail($tracker->work_from_home_id),
+        ]);
+    }
+
+    /**
+     * Stage 3 — Decline/Void invalid Progress & Proofs from WFH Progress Monitoring.
+     */
+    public function declineProgress(Request $request, WfhTracker $wfhTracker): JsonResponse
+    {
+        $roleName = mb_strtolower(trim((string) ($request->user()?->role?->name ?? '')));
+        if ($roleName === 'supervisor') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only HR or Administrator can decline final WFH progress verification.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'remarks' => ['required', 'string', 'max:1000'],
+        ]);
+
+        $tracker = DB::transaction(function () use ($request, $wfhTracker, $validated): WfhTracker {
+            $record = WfhTracker::query()->lockForUpdate()->findOrFail($wfhTracker->id);
+            $record->update([
+                'status' => 'voided',
+                'remarks' => $validated['remarks'],
+                'progress_verified_by' => $request->user()->id,
+                'progress_verified_at' => null,
+            ]);
+
+            TimeLog::query()
+                ->where('employee_id', $record->employee_id)
+                ->whereDate('work_date', $record->date_attendance->toDateString())
+                ->where('source', 'wfh')
+                ->delete();
+
+            return $record;
+        });
+
+        $parent = WorkFromHome::with('employee:id,user_id')->find($tracker->work_from_home_id);
+        if ($parent?->employee?->user_id) {
+            app(NotificationService::class)->toUsers(
+                userIds: [$parent->employee->user_id],
+                category: 'request',
+                title: 'WFH Progress & Proof Declined',
+                message: "Your WFH Progress & Proofs for ".$tracker->date_attendance->format('M j, Y')
+                    ." ({$parent->request_no}) were declined by {$request->user()->name}. Remarks: {$validated['remarks']}",
+                level: 'warning',
+                url: '/employee/requests/work-from-home',
+                subjectType: 'wfh',
+                subjectId: $parent->id,
+            );
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'WFH Progress & Proofs declined and attendance was not credited.',
             'data' => $this->freshDetail($tracker->work_from_home_id),
         ]);
     }
@@ -658,30 +816,11 @@ class WfhDocumentController extends Controller
                 if (
                     ! $overrideSupervisor
                     && $record->supervisor_status !== 'approved'
-                    && $this->hasDepartmentApproversFor($parent->employee_id)
+                    && $this->hasDepartmentApproversFor($parent->employee_id, $parent->id)
                 ) {
                     throw ValidationException::withMessages([
-                        'supervisor_status' => 'Approve the WFH task plan ("Noted by") first before HR final attendance posting.',
+                        'supervisor_status' => 'Waiting for the employee\'s assigned Supervisor to approve ("Noted by") first.',
                     ]);
-                }
-
-                // Enforce that ALL logged tasks have both Progress remarks AND Proof attachment before posting attendance
-                $record->loadMissing('entries');
-                $loggedEntries = $record->entries->filter(
-                    fn (WfhActivityLogEntry $e): bool => trim((string) $e->task_description) !== ''
-                );
-
-                if ($loggedEntries->isNotEmpty()) {
-                    $completedEntries = $loggedEntries->filter(
-                        fn (WfhActivityLogEntry $e): bool => trim((string) ($e->remarks_output ?? '')) !== ''
-                            && ! empty($e->progress_proof_path)
-                    );
-
-                    if ($completedEntries->count() < $loggedEntries->count()) {
-                        throw ValidationException::withMessages([
-                            'entries' => "Cannot post final attendance yet: only {$completedEntries->count()} of {$loggedEntries->count()} task(s) have Progress & Proof submitted. Wait for the employee to complete all tasks first.",
-                        ]);
-                    }
                 }
             }
 
@@ -692,25 +831,77 @@ class WfhDocumentController extends Controller
                 'remarks' => $remarks ?? $record->remarks,
             ]);
 
-            if ($status === 'accepted') {
-                $this->recordAttendance($record, $remarks);
-            }
+            // Note: Attendance is NOT posted here — it is posted in Stage 3 (verifyProgress)
+            // after the employee submits Progress & Proof for all tasks and HR reviews them.
 
             return $record;
         });
     }
 
-    private function hasDepartmentApproversFor(int $employeeId): bool
+    /**
+     * Collect all assigned supervisor/department approver user IDs for an employee's WFH request
+     * (from snapshotted department_request_approvals, Approval Workflow, department_approvers, or department head).
+     *
+     * @return array<int, int>
+     */
+    private function assignedSupervisorUserIds(int $employeeId, ?int $wfhId = null): array
     {
+        $ids = [];
+
+        if ($wfhId) {
+            $snap = DepartmentRequestApprovals::records('wfh', $wfhId)
+                ->pluck('user_id')
+                ->filter()
+                ->map(fn ($v) => (int) $v)
+                ->all();
+            $ids = array_merge($ids, $snap);
+        }
+
         $deptId = DepartmentHead::departmentOf($employeeId);
-        if (! $deptId) {
+        if ($deptId) {
+            $flow = ApprovalWorkflow::for($deptId, 'wfh');
+            if ($flow !== null && ($flow['requires_approval'] ?? false)) {
+                foreach ($flow['levels'] ?? [] as $level) {
+                    foreach (ApprovalWorkflow::approversOf($level, $employeeId) as $emp) {
+                        if (! empty($emp->user_id)) {
+                            $ids[] = (int) $emp->user_id;
+                        }
+                    }
+                }
+            }
+
+            $deptApprovers = DB::table('department_approvers as da')
+                ->join('employees as e', 'e.id', '=', 'da.employee_id')
+                ->where('da.department_id', $deptId)
+                ->where('e.status', true)
+                ->where('da.employee_id', '!=', $employeeId)
+                ->whereNotNull('e.user_id')
+                ->pluck('e.user_id')
+                ->map(fn ($v) => (int) $v)
+                ->all();
+            $ids = array_merge($ids, $deptApprovers);
+
+            $headUserId = DepartmentHead::approverUserIdFor($employeeId);
+            if ($headUserId) {
+                $ids[] = $headUserId;
+            }
+        }
+
+        return array_values(array_unique(array_filter($ids)));
+    }
+
+    private function hasDepartmentApproversFor(int $employeeId, ?int $wfhId = null): bool
+    {
+        return $this->assignedSupervisorUserIds($employeeId, $wfhId) !== [];
+    }
+
+    private function isAssignedSupervisorFor(?User $user, WorkFromHome $wfh): bool
+    {
+        if (! $user) {
             return false;
         }
 
-        return DB::table('department_approvers')
-            ->where('department_id', $deptId)
-            ->where('employee_id', '!=', $employeeId)
-            ->exists();
+        return in_array((int) $user->id, $this->assignedSupervisorUserIds($wfh->employee_id, $wfh->id), true);
     }
 
     /**
@@ -788,11 +979,11 @@ class WfhDocumentController extends Controller
                 : $workedMinutes;
         }
 
-        $appTz = config('app.timezone', 'UTC');
-        $scheduledInDb = $scheduledIn->copy()->setTimezone($appTz);
-        $scheduledOutDb = $scheduledOut->copy()->setTimezone($appTz);
-        $actualInDb = $actualIn->copy()->setTimezone($appTz);
-        $actualOutDb = $actualOut->copy()->setTimezone($appTz);
+        // Store local wall-clock shift times directly (matching biometric/admin TimeLog convention).
+        $scheduledInDb = $scheduledIn->format('Y-m-d H:i:s');
+        $scheduledOutDb = $scheduledOut->format('Y-m-d H:i:s');
+        $actualInDb = $actualIn->format('Y-m-d H:i:s');
+        $actualOutDb = $actualOut->format('Y-m-d H:i:s');
 
         if ($existingLog) {
             $existingLog->update([
@@ -854,6 +1045,7 @@ class WfhDocumentController extends Controller
             'trackers.approvedBy:id,name',
             'trackers.supervisorApprovedBy:id,name',
             'trackers.entriesEditedBy:id,name',
+            'trackers.progressVerifiedBy:id,name',
         ];
     }
 
@@ -915,14 +1107,20 @@ class WfhDocumentController extends Controller
             'end_date' => $wfh->end_date?->toDateString(),
             'number_of_days' => $wfh->number_of_days,
             'reason' => $wfh->reason,
-            'supervisor_name' => $wfh->supervisor_name,
+            'supervisor_name' => \App\Support\DepartmentRequestApprovals::resolveSupervisorDisplay(
+                employeeId: (int) $wfh->employee_id,
+                requestId: (int) $wfh->id,
+                type: 'wfh',
+                storedName: $wfh->supervisor_name,
+            ),
             'request_date' => $wfh->request_date?->toDateString(),
             'remarks' => $wfh->remarks,
             'status' => $wfh->status,
             'approved_by' => $wfh->approvedBy?->name,
             'approved_at' => $wfh->approved_at?->toDateString(),
             'has_schedule' => $this->schedule->hasSchedule($wfh),
-            'has_department_approvers' => $this->hasDepartmentApproversFor($wfh->employee_id),
+            'has_department_approvers' => $this->hasDepartmentApproversFor($wfh->employee_id, $wfh->id),
+            'is_assigned_supervisor' => $this->isAssignedSupervisorFor(auth()->user(), $wfh),
             'document_status' => $documentStatus,
             'counts' => $counts,
             'has_data' => $hasData,
@@ -986,6 +1184,8 @@ class WfhDocumentController extends Controller
                     'total_worked_minutes' => (int) ($tracker?->total_worked_minutes ?? 0),
                     'entries_edited_by' => $tracker?->entriesEditedBy?->name,
                     'entries_edited_at' => $tracker?->entries_edited_at?->toIso8601String(),
+                    'progress_verified_by' => $tracker?->progressVerifiedBy?->name,
+                    'progress_verified_at' => $tracker?->progress_verified_at?->toIso8601String(),
                     'submitted_at' => $tracker?->submitted_at?->toIso8601String(),
                     'reviewed_at' => $tracker?->reviewed_at?->toIso8601String(),
                     'reviewed_by' => $tracker?->approvedBy?->name,

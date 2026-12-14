@@ -154,21 +154,13 @@ class WfhRequestController extends Controller
             }
 
             $supervisorName = trim((string) ($validated['supervisor_name'] ?? ''));
-            if ($supervisorName === '') {
-                $deptId = \App\Support\DepartmentHead::departmentOf((int) $employee->id);
-                $approverNames = $deptId
-                    ? DB::table('department_approvers as da')
-                        ->join('employees as e', 'e.id', '=', 'da.employee_id')
-                        ->where('da.department_id', $deptId)
-                        ->where('e.status', true)
-                        ->where('e.id', '!=', $employee->id)
-                        ->get(['e.firstname', 'e.lastname'])
-                        ->map(fn ($e) => trim($e->firstname.' '.$e->lastname))
-                        ->filter()
-                        ->values()
-                        ->all()
-                    : [];
-                $supervisorName = $approverNames ? implode(', ', $approverNames) : 'HR / Department Approver';
+            if ($supervisorName === '' || strcasecmp($supervisorName, 'HR / Department Approver') === 0) {
+                $supervisorName = \App\Support\DepartmentRequestApprovals::resolveSupervisorDisplay(
+                    employeeId: (int) $employee->id,
+                    requestId: null,
+                    type: 'wfh',
+                    storedName: $supervisorName,
+                );
             }
 
             return WorkFromHome::create([
@@ -450,7 +442,12 @@ class WfhRequestController extends Controller
             'working_days' => $details['working_days'],
             'rest_days' => $details['rest_days'],
             'reason' => $wfh->reason,
-            'supervisor_name' => $wfh->supervisor_name,
+            'supervisor_name' => \App\Support\DepartmentRequestApprovals::resolveSupervisorDisplay(
+                employeeId: (int) $wfh->employee_id,
+                requestId: (int) $wfh->id,
+                type: 'wfh',
+                storedName: $wfh->supervisor_name,
+            ),
             'request_date' => $wfh->request_date?->toDateString(),
             'remarks' => $wfh->remarks,
             'status' => $wfh->status,
