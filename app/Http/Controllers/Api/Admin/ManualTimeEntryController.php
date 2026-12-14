@@ -13,23 +13,103 @@ use Illuminate\Validation\ValidationException;
 
 class ManualTimeEntryController extends Controller
 {
+    /**
+     * Manual Time In / Out list with filters done in the database
+     * (search, department, attendance status, entry, date range) and real
+     * pagination, so every manual entry can be found, not only the latest 500.
+     *
+     * Query: search, department (name), status (Complete|Late|Undertime|Incomplete|Missing),
+     *        entry (complete|in_only|out_only), date_from, date_to (Y-m-d, inclusive),
+     *        page, per_page (max 100)
+     */
     public function index(Request $request): JsonResponse
     {
         $this->authorizeHR($request);
 
-        $logs = TimeLog::query()
-            ->with('employee')
-            ->where('source', 'manual')
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:100'],
+            'department' => ['nullable', 'string', 'max:150'],
+            'status' => ['nullable', 'string', 'max:30'],
+            'entry' => ['nullable', 'in:complete,in_only,out_only'],
+            'date_from' => ['nullable', 'date_format:Y-m-d'],
+            'date_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:date_from'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        $query = TimeLog::query()
+            ->with('employee.department')
+            ->where('source', 'manual');
+
+        // Search: employee name, employee ID or entry number (MTL-00012)
+        if ($term = trim((string) ($filters['search'] ?? ''))) {
+            $like = '%'.str_replace(['%', '_'], ['\%', '\_'], $term).'%';
+            $entryId = preg_match('/^mtl-?0*(\d+)$/i', $term, $m) ? (int) $m[1] : null;
+
+            $query->where(function ($q) use ($like, $entryId) {
+                $q->whereHas('employee', function ($e) use ($like) {
+                    $e->where('firstname', 'like', $like)
+                        ->orWhere('lastname', 'like', $like)
+                        ->orWhere('emp_id', 'like', $like)
+                        ->orWhereRaw("CONCAT(firstname, ' ', lastname) LIKE ?", [$like]);
+                });
+
+                if ($entryId) {
+                    $q->orWhere('id', $entryId);
+                }
+            });
+        }
+
+        if ($department = $filters['department'] ?? null) {
+            $query->whereHas('employee.department', fn ($d) => $d->where('department_name', $department));
+        }
+
+        if ($status = $filters['status'] ?? null) {
+            $query->where('status', $status);
+        }
+
+        match ($filters['entry'] ?? null) {
+            'complete' => $query->whereNotNull('time_in')->whereNotNull('time_out'),
+            'in_only' => $query->whereNotNull('time_in')->whereNull('time_out'),
+            'out_only' => $query->whereNull('time_in')->whereNotNull('time_out'),
+            default => null,
+        };
+
+        // Both ends inclusive (the From day itself is included)
+        if ($from = $filters['date_from'] ?? null) {
+            $query->whereDate('work_date', '>=', $from);
+        }
+        if ($to = $filters['date_to'] ?? null) {
+            $query->whereDate('work_date', '<=', $to);
+        }
+
+        $page = $query
             ->orderByDesc('work_date')
             ->orderByDesc('id')
-            ->limit(500)
-            ->get();
+            ->paginate((int) ($filters['per_page'] ?? 10));
+
+        $manual = TimeLog::query()->where('source', 'manual');
 
         return response()->json([
             'success' => true,
-            'data' => $logs->map(
-                fn (TimeLog $log) => $this->formatLog($log)
-            )->values(),
+            'data' => collect($page->items())
+                ->map(fn (TimeLog $log) => $this->formatLog($log))
+                ->values(),
+            'meta' => [
+                'current_page' => $page->currentPage(),
+                'last_page' => $page->lastPage(),
+                'per_page' => $page->perPage(),
+                'total' => $page->total(),
+                'from' => $page->firstItem() ?? 0,
+                'to' => $page->lastItem() ?? 0,
+            ],
+            // Cards at the top (all manual entries, not only the filtered ones)
+            'stats' => [
+                'today' => (clone $manual)->whereDate('work_date', now()->toDateString())->count(),
+                'total' => (clone $manual)->count(),
+                'incomplete' => (clone $manual)->where(fn ($q) => $q->whereNull('time_in')->orWhereNull('time_out'))->count(),
+            ],
+            // Choices for the Department filter
+            'departments' => DB::table('departments')->orderBy('department_name')->pluck('department_name')->values(),
         ]);
     }
 
@@ -624,6 +704,7 @@ class ManualTimeEntryController extends Controller
                 ($employee?->firstname ?? '') . ' ' .
                 ($employee?->lastname ?? '')
             ),
+            'department' => $employee?->department?->department_name,
             'work_date' =>
                 $log->work_date?->format('Y-m-d'),
             'time_in' =>
