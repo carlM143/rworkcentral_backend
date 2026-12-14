@@ -74,32 +74,25 @@ return new class extends Migration
 
             foreach ($sets as $columns) {
                 $name = $this->name($table, $columns);
-                $exists = DB::table('information_schema.statistics')
-                    ->where('table_schema', DB::getDatabaseName())
-                    ->where('table_name', $table)
-                    ->where('index_name', $name)
-                    ->exists();
 
-                if ($exists) {
+                if (Schema::hasIndex($table, $name)) {
                     Schema::table($table, fn (Blueprint $t) => $t->dropIndex($name));
                 }
             }
         }
     }
 
-    /** An existing index (or primary/foreign key) whose first columns are these. */
+    /**
+     * An existing index (or primary/foreign key) whose first columns are these.
+     * Schema::getIndexes works on every driver (MySQL in production, SQLite in tests).
+     */
     private function hasIndexStartingWith(string $table, array $columns): bool
     {
-        $rows = DB::table('information_schema.statistics')
-            ->where('table_schema', DB::getDatabaseName())
-            ->where('table_name', $table)
-            // Aliases: MySQL 8 returns information_schema column names in upper case
-            ->selectRaw('index_name AS idx, seq_in_index AS seq, column_name AS col')
-            ->get();
+        $wanted = array_map('strtolower', $columns);
 
-        return $rows->groupBy('idx')
-            ->map(fn ($cols) => $cols->sortBy('seq')->pluck('col')->map(fn ($c) => strtolower($c))->values()->all())
-            ->contains(fn ($indexColumns) => array_slice($indexColumns, 0, count($columns)) === array_map('strtolower', $columns));
+        return collect(Schema::getIndexes($table))
+            ->map(fn (array $index) => array_map('strtolower', $index['columns']))
+            ->contains(fn (array $indexColumns) => array_slice($indexColumns, 0, count($wanted)) === $wanted);
     }
 
     private function name(string $table, array $columns): string

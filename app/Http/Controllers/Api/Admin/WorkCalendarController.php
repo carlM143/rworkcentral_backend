@@ -31,7 +31,16 @@ class WorkCalendarController extends Controller
             ->where(fn ($q) => $q->whereYear('holiday_date', $data['year'])->orWhereHas('holidayDates', fn ($dq) => $dq->whereYear('holiday_date', $data['year'])))
             ->when($data['location_id'] ?? null, fn ($q, $location) => $q->where(fn ($q) => $q->where('applies_to', 'all_locations')->orWhereHas('locations', fn ($q) => $q->where('locations.id', $location))))
             ->orderBy('holiday_date')->orderBy('id')->get();
-        return response()->json(['data' => ['holidays' => $holidays, 'locations' => $company->locations, 'types' => HolidayType::where('status', true)->whereIn('type_code', ['REGULAR', 'SPECIAL', 'COMPANY', 'LOCAL'])->get()]]);
+        return response()->json(['data' => ['holidays' => $holidays, 'locations' => $company->locations, 'types' => $this->classifications()]]);
+    }
+
+    /**
+     * Holiday classifications = every active holiday type, the same list Holiday Pay
+     * rules use (Regular, Double, Special, Company, Local …), so each holiday can get a pay rule.
+     */
+    private function classifications()
+    {
+        return HolidayType::where('status', true)->orderBy('id')->get(['id', 'type_code', 'type_name']);
     }
 
     public function index(Request $request)
@@ -184,7 +193,8 @@ class WorkCalendarController extends Controller
             'holiday_name' => ['required', 'string', 'max:255'],
             'holiday_date' => ['required', 'date_format:Y-m-d'],
             'end_date' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:holiday_date'],
-            'holiday_type_id' => ['required', 'integer', Rule::exists('holiday_types', 'id')->where(fn ($q) => $q->where(fn ($q) => $q->where('status', true)->whereIn('type_code', ['REGULAR', 'SPECIAL', 'COMPANY', 'LOCAL']))->when($holiday->exists, fn ($q) => $q->orWhere('id', $holiday->holiday_type_id)))],
+            // Any active classification; an edited holiday may keep its current (now inactive) one.
+            'holiday_type_id' => ['required', 'integer', Rule::exists('holiday_types', 'id')->where(fn ($q) => $q->where(fn ($q) => $q->where('status', true))->when($holiday->exists, fn ($q) => $q->orWhere('id', $holiday->holiday_type_id)))],
             'is_working_day' => ['required', 'boolean'],
             'applies_to' => ['required', Rule::in(['all_locations', 'specific_locations'])],
             'location_ids' => ['required_if:applies_to,specific_locations', 'array'],
@@ -225,9 +235,7 @@ class WorkCalendarController extends Controller
     public function import(Request $request)
     {
         $company = Company::firstOrFail();
-        $allowedTypes = HolidayType::where('status', true)
-            ->whereIn('type_code', ['REGULAR', 'SPECIAL', 'COMPANY', 'LOCAL'])
-            ->pluck('id', 'type_code');
+        $allowedTypes = $this->classifications()->pluck('id', 'type_code');
 
         $data = $request->validate([
             'year' => ['required', 'integer', 'min:1900', 'max:9999'],
@@ -261,9 +269,12 @@ class WorkCalendarController extends Controller
         $created = 0;
         $skipped = [];
 
-        // National holidays (Regular, Special) apply to every location by law;
+        // National holidays (Regular, Double, Special) apply to every location by law;
         // the chosen coverage only applies to Company and Local holidays.
-        $nationalTypeIds = $allowedTypes->only(['REGULAR', 'SPECIAL'])->map(fn ($id) => (int) $id)->values()->all();
+        // Codes are compared in upper case ("double" is stored in lower case).
+        $nationalTypeIds = $allowedTypes
+            ->filter(fn ($id, $code) => in_array(strtoupper((string) $code), ['REGULAR', 'DOUBLE', 'SPECIAL'], true))
+            ->map(fn ($id) => (int) $id)->values()->all();
 
         DB::transaction(function () use ($request, $company, $data, $nationalTypeIds, &$created, &$skipped) {
             foreach ($data['holidays'] as $item) {
