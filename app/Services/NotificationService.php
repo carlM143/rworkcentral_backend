@@ -59,6 +59,34 @@ class NotificationService
     }
 
     /**
+     * Send a notification to specific user IDs (e.g., department supervisors or an employee's user account).
+     *
+     * @param  array<int, int>  $userIds
+     */
+    public function toUsers(
+        array $userIds,
+        string $category,
+        string $title,
+        string $message,
+        ?string $url = null,
+        string $level = 'info',
+        ?int $exceptUserId = null,
+        ?string $subjectType = null,
+        ?int $subjectId = null,
+    ): void {
+        $ids = array_values(array_filter(array_map('intval', $userIds)));
+        if ($ids === []) {
+            return;
+        }
+
+        $this->send(
+            User::query()->whereIn('id', $ids)->get(),
+            compact('category', 'title', 'message', 'url', 'level', 'subjectType', 'subjectId'),
+            $exceptUserId,
+        );
+    }
+
+    /**
      * @param  iterable<User>  $users
      * @param  array<string, mixed>  $data
      */

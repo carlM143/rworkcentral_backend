@@ -11,3 +11,6 @@ Route::post('wfh-requests/time-out', [EmployeeWfhRequestController::class, 'time
 Route::post('wfh-requests/preview', [EmployeeWfhRequestController::class, 'preview']);
 Route::post('wfh-requests', [EmployeeWfhRequestController::class, 'store']);
 Route::post('wfh-requests/{workFromHome}/days', [EmployeeWfhRequestController::class, 'attachDay']);
+Route::get('wfh-requests/{workFromHome}/activity-log/{date}', [EmployeeWfhRequestController::class, 'activityLog']);
+Route::post('wfh-requests/{workFromHome}/activity-log', [EmployeeWfhRequestController::class, 'submitActivityLog']);
+Route::post('wfh-requests/{workFromHome}/activity-log/progress', [EmployeeWfhRequestController::class, 'updateEntryProgress']);

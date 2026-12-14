@@ -48,8 +48,12 @@ Route::patch('wfh-requests/{workFromHome}/reject', [WfhRequestController::class,
 // ============================================
 
 Route::get('wfh-documents', [WfhDocumentController::class, 'index']);
+Route::get('wfh-progress', [WfhDocumentController::class, 'progress']);
 Route::get('wfh-documents/{workFromHome}', [WfhDocumentController::class, 'show']);
 Route::post('wfh-documents/{workFromHome}/days', [WfhDocumentController::class, 'attach']);
+Route::put('wfh-trackers/{wfhTracker}/entries', [WfhDocumentController::class, 'updateEntries']);
+Route::patch('wfh-trackers/{wfhTracker}/supervisor-approve', [WfhDocumentController::class, 'supervisorApprove']);
+Route::patch('wfh-trackers/{wfhTracker}/supervisor-return', [WfhDocumentController::class, 'supervisorReturn']);
 Route::patch('wfh-trackers/{wfhTracker}/accept', [WfhDocumentController::class, 'accept']);
 Route::patch('wfh-trackers/{wfhTracker}/return', [WfhDocumentController::class, 'returnDay']);
 

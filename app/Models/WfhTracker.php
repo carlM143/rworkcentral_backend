@@ -17,7 +17,17 @@ class WfhTracker extends Model
         'doc_path',
         'approved_by',
         'status',
+        'supervisor_status',
+        'supervisor_approved_by',
+        'supervisor_reviewed_at',
+        'supervisor_remarks',
         'remarks',
+        'end_of_day_summary',
+        'employee_certified',
+        'certified_at',
+        'total_worked_minutes',
+        'entries_edited_by',
+        'entries_edited_at',
         'submitted_at',
         'reviewed_at',
     ];
@@ -26,6 +36,11 @@ class WfhTracker extends Model
     {
         return [
             'date_attendance' => 'date',
+            'employee_certified' => 'boolean',
+            'certified_at' => 'datetime',
+            'supervisor_reviewed_at' => 'datetime',
+            'total_worked_minutes' => 'integer',
+            'entries_edited_at' => 'datetime',
             'submitted_at' => 'datetime',
             'reviewed_at' => 'datetime',
         ];
@@ -46,8 +61,23 @@ class WfhTracker extends Model
         return $this->belongsTo(User::class, 'approved_by');
     }
 
+    public function supervisorApprovedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'supervisor_approved_by');
+    }
+
+    public function entriesEditedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'entries_edited_by');
+    }
+
     public function images(): HasMany
     {
         return $this->hasMany(WfhImage::class, 'wfh_tracker_id');
+    }
+
+    public function entries(): HasMany
+    {
+        return $this->hasMany(WfhActivityLogEntry::class, 'wfh_tracker_id')->orderBy('sort_order')->orderBy('id');
     }
 }

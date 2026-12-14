@@ -5,10 +5,13 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\TimeLog;
+use App\Models\WfhActivityLogEntry;
 use App\Models\WfhTracker;
 use App\Models\WorkFromHome;
 use App\Services\NotificationService;
 use App\Services\WfhScheduleService;
+use App\Support\DepartmentHead;
+use App\Support\PrivilegeCatalog;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -38,6 +41,90 @@ class WfhDocumentController extends Controller
             'success' => true,
             'message' => 'WFH documents retrieved successfully.',
             'data' => $records,
+        ]);
+    }
+
+    /**
+     * Flat daily feed of approved WFH Activity Logs with per-task progress,
+     * timestamps, and proof attachments for Supervisor & HR monitoring.
+     */
+    public function progress(): JsonResponse
+    {
+        $records = WorkFromHome::query()
+            ->where('status', 'approved')
+            ->with($this->relations())
+            ->latest('start_date')
+            ->latest('id')
+            ->get();
+
+        $items = [];
+
+        foreach ($records as $wfh) {
+            $employee = $this->formatEmployee($wfh->employee);
+            foreach ($this->formatDays($wfh) as $day) {
+                $loggedEntries = array_values(array_filter(
+                    $day['entries'] ?? [],
+                    fn (array $e): bool => trim((string) ($e['task_description'] ?? '')) !== ''
+                ));
+
+                // Include days that have tasks logged or were approved/submitted
+                if ($loggedEntries === [] && ! in_array($day['status'], ['submitted', 'accepted'], true)) {
+                    continue;
+                }
+
+                $withProgress = count(array_filter(
+                    $loggedEntries,
+                    fn (array $e): bool => trim((string) ($e['remarks_output'] ?? '')) !== ''
+                ));
+                $withProof = count(array_filter(
+                    $loggedEntries,
+                    fn (array $e): bool => ! empty($e['progress_proof'])
+                ));
+
+                $timestamps = array_values(array_filter(array_map(
+                    fn (array $e): ?string => $e['progress_updated_at'] ?? null,
+                    $loggedEntries
+                )));
+                rsort($timestamps);
+
+                $items[] = [
+                    'wfh_id' => $wfh->id,
+                    'request_no' => $wfh->request_no,
+                    'supervisor_name' => $wfh->supervisor_name,
+                    'employee' => $employee,
+                    'date' => $day['date'],
+                    'schedule_time' => $day['schedule_time'],
+                    'tracker_id' => $day['tracker_id'],
+                    'status' => $day['status'],
+                    'supervisor_status' => $day['supervisor_status'],
+                    'supervisor_approved_by' => $day['supervisor_approved_by'],
+                    'supervisor_reviewed_at' => $day['supervisor_reviewed_at'],
+                    'supervisor_remarks' => $day['supervisor_remarks'],
+                    'reviewed_by' => $day['reviewed_by'],
+                    'reviewed_at' => $day['reviewed_at'],
+                    'remarks' => $day['remarks'],
+                    'entries_edited_by' => $day['entries_edited_by'] ?? null,
+                    'entries_edited_at' => $day['entries_edited_at'] ?? null,
+                    'end_of_day_summary' => $day['end_of_day_summary'],
+                    'employee_certified' => $day['employee_certified'],
+                    'certified_at' => $day['certified_at'],
+                    'submitted_at' => $day['submitted_at'],
+                    'total_worked_minutes' => $day['total_worked_minutes'],
+                    'tasks_total' => count($loggedEntries),
+                    'tasks_with_progress' => $withProgress,
+                    'tasks_with_proof' => $withProof,
+                    'last_progress_at' => $timestamps[0] ?? null,
+                    'entries' => $loggedEntries,
+                ];
+            }
+        }
+
+        usort($items, fn (array $a, array $b): int => strcmp($b['date'], $a['date']));
+
+        return response()->json([
+            'success' => true,
+            'message' => 'WFH progress monitoring records retrieved successfully.',
+            'data' => $items,
         ]);
     }
 
@@ -165,17 +252,319 @@ class WfhDocumentController extends Controller
         ], 201);
     }
 
-    public function accept(Request $request, WfhTracker $wfhTracker): JsonResponse
+    /**
+     * Allow Supervisor or HR to edit existing tasks, adjust time spans, or add new tasks
+     * on a submitted WFH Daily Activity Log before final approval.
+     */
+    public function updateEntries(Request $request, WfhTracker $wfhTracker): JsonResponse
+    {
+        $validated = $request->validate([
+            'entries' => ['required', 'array', 'min:1'],
+            'entries.*.id' => ['nullable', 'integer'],
+            'entries.*.start_time' => ['required', 'date_format:H:i'],
+            'entries.*.end_time' => ['required', 'date_format:H:i'],
+            'entries.*.task_description' => ['required', 'string', 'max:1000'],
+        ]);
+
+        $tracker = DB::transaction(function () use ($request, $wfhTracker, $validated): WfhTracker {
+            $parent = WorkFromHome::whereKey($wfhTracker->work_from_home_id)
+                ->with([
+                    'employee.latestEmployment.workSchedule.days',
+                    'employee.employments.workSchedule.days',
+                ])
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($parent->status !== 'approved') {
+                throw ValidationException::withMessages(['status' => 'Only approved WFH requests can be modified.']);
+            }
+
+            $record = WfhTracker::query()->lockForUpdate()->findOrFail($wfhTracker->id);
+            if ($record->status !== 'submitted') {
+                throw ValidationException::withMessages([
+                    'status' => 'Tasks can only be edited or added while the Activity Log is submitted and pending final approval.',
+                ]);
+            }
+
+            $workDate = $record->date_attendance->toDateString();
+            $tz = config('app.attendance_timezone', 'Asia/Manila');
+            [$scheduledIn, $scheduledOut] = $this->resolveShiftBounds($parent, $workDate);
+            $shiftLabel = $scheduledIn->format('g:i A').' – '.$scheduledOut->format('g:i A');
+            $isOvernightShift = $scheduledOut->toDateString() !== $scheduledIn->toDateString();
+
+            $existingById = $record->entries()->get()->keyBy('id');
+            $keptIds = [];
+            $totalWorkedMinutes = 0;
+
+            foreach ($validated['entries'] as $idx => $row) {
+                $start = Carbon::parse("{$workDate} {$row['start_time']}", $tz);
+                $end = Carbon::parse("{$workDate} {$row['end_time']}", $tz);
+
+                if ($isOvernightShift) {
+                    if ($start->lt($scheduledIn)) {
+                        $start->addDay();
+                    }
+                    if ($end->lt($scheduledIn)) {
+                        $end->addDay();
+                    }
+                }
+
+                if ($end->lessThanOrEqualTo($start)) {
+                    throw ValidationException::withMessages([
+                        'entries' => 'Task #'.($idx + 1).': End time must be after Start time.',
+                    ]);
+                }
+
+                if ($start->lt($scheduledIn) || $end->gt($scheduledOut)) {
+                    throw ValidationException::withMessages([
+                        'entries' => 'Task #'.($idx + 1)." must be within the employee's assigned schedule ({$shiftLabel}).",
+                    ]);
+                }
+
+                $duration = max(1, (int) $start->diffInMinutes($end));
+                $task = trim((string) $row['task_description']);
+                $totalWorkedMinutes += $duration;
+
+                $entryId = isset($row['id']) ? (int) $row['id'] : null;
+                if ($entryId && $existingById->has($entryId)) {
+                    $entry = $existingById->get($entryId);
+                    $entry->update([
+                        'start_time' => $row['start_time'],
+                        'end_time' => $row['end_time'],
+                        'task_description' => $task,
+                        'duration_minutes' => $duration,
+                        'sort_order' => $idx,
+                    ]);
+                    $keptIds[] = $entry->id;
+                } else {
+                    $created = $record->entries()->create([
+                        'start_time' => $row['start_time'],
+                        'end_time' => $row['end_time'],
+                        'task_description' => $task,
+                        'remarks_output' => null,
+                        'duration_minutes' => $duration,
+                        'sort_order' => $idx,
+                    ]);
+                    $keptIds[] = $created->id;
+                }
+            }
+
+            // Remove deleted entries
+            $record->entries()->whereNotIn('id', $keptIds)->delete();
+            $record->update([
+                'total_worked_minutes' => $totalWorkedMinutes,
+                'entries_edited_by' => $request->user()->id,
+                'entries_edited_at' => now(),
+            ]);
+
+            return $record;
+        });
+
+        $parent = WorkFromHome::with('employee:id,user_id')->find($tracker->work_from_home_id);
+        if ($parent?->employee?->user_id) {
+            app(NotificationService::class)->toUsers(
+                userIds: [$parent->employee->user_id],
+                category: 'request',
+                title: 'WFH Activity Log tasks updated',
+                message: "{$request->user()->name} edited your WFH Daily Activity Log tasks for "
+                    .$tracker->date_attendance->format('M j, Y')." ({$parent->request_no}).",
+                level: 'info',
+                url: '/employee/requests/work-from-home',
+                subjectType: 'wfh',
+                subjectId: $parent->id,
+            );
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'WFH Activity Log tasks updated successfully.',
+            'data' => $this->freshDetail($tracker->work_from_home_id),
+        ]);
+    }
+
+    /**
+     * @return array{0: Carbon, 1: Carbon}
+     */
+    private function resolveShiftBounds(WorkFromHome $wfh, string $workDate): array
+    {
+        $schedule = $this->schedule->getWorkSchedule($wfh);
+        $dayPrefix = strtolower(substr(Carbon::parse($workDate)->format('l'), 0, 3));
+
+        $scheduleDay = $schedule?->days
+            ?->first(fn ($d) => strtolower(substr(trim((string) $d->day_of_week), 0, 3)) === $dayPrefix);
+
+        $rawIn = $scheduleDay?->time_in ?: ($schedule?->time_in ?: '08:00:00');
+        $rawOut = $scheduleDay?->time_out ?: ($schedule?->time_out ?: '17:00:00');
+
+        $timeInStr = $rawIn instanceof Carbon ? $rawIn->format('H:i') : Carbon::parse((string) $rawIn)->format('H:i');
+        $timeOutStr = $rawOut instanceof Carbon ? $rawOut->format('H:i') : Carbon::parse((string) $rawOut)->format('H:i');
+
+        $tz = config('app.attendance_timezone', 'Asia/Manila');
+        $scheduledIn = Carbon::parse("{$workDate} {$timeInStr}:00", $tz);
+        $scheduledOut = Carbon::parse("{$workDate} {$timeOutStr}:00", $tz);
+
+        if ($scheduledOut->lessThanOrEqualTo($scheduledIn)) {
+            $scheduledOut->addDay();
+        }
+
+        return [$scheduledIn, $scheduledOut];
+    }
+
+    /**
+     * Step A — Supervisor Verification ("Noted by"):
+     * Approves the submitted WFH Daily Activity Log and forwards it to HR for final verification.
+     */
+    public function supervisorApprove(Request $request, WfhTracker $wfhTracker): JsonResponse
     {
         $validated = $request->validate([
             'remarks' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $tracker = $this->review($request, $wfhTracker, 'accepted', $validated['remarks'] ?? null);
+        $tracker = DB::transaction(function () use ($request, $wfhTracker, $validated): WfhTracker {
+            $parent = WorkFromHome::whereKey($wfhTracker->work_from_home_id)->lockForUpdate()->firstOrFail();
+            if ($parent->status !== 'approved') {
+                throw ValidationException::withMessages(['status' => 'Only approved WFH requests can be verified.']);
+            }
+
+            $record = WfhTracker::query()->lockForUpdate()->findOrFail($wfhTracker->id);
+            if ($record->status !== 'submitted') {
+                throw ValidationException::withMessages([
+                    'status' => 'Only submitted WFH Daily Activity Logs can be verified by a supervisor.',
+                ]);
+            }
+
+            if ($record->supervisor_status === 'approved') {
+                throw ValidationException::withMessages([
+                    'status' => 'This WFH Daily Activity Log has already been noted by a supervisor.',
+                ]);
+            }
+
+            $record->update([
+                'supervisor_status' => 'approved',
+                'supervisor_approved_by' => $request->user()->id,
+                'supervisor_reviewed_at' => now(),
+                'supervisor_remarks' => $validated['remarks'] ?? null,
+            ]);
+
+            return $record;
+        });
+
+        $parent = WorkFromHome::with('employee:id,user_id,firstname,lastname')->find($tracker->work_from_home_id);
+        if ($parent) {
+            $empName = trim(($parent->employee?->firstname ?? '').' '.($parent->employee?->lastname ?? '')) ?: 'An employee';
+            $formattedDate = $tracker->date_attendance->format('M j, Y');
+            $notif = app(NotificationService::class);
+
+            $notif->toAdmins(
+                category: 'request',
+                title: 'WFH Task Plan approved',
+                message: "{$request->user()->name} approved {$empName}'s WFH task plan for {$formattedDate} ({$parent->request_no}). Employee can now submit task progress & proofs.",
+                url: '/admin/wfh/progress',
+                exceptUserId: $request->user()?->id,
+                subjectType: 'wfh',
+                subjectId: $parent->id,
+            );
+
+            if ($parent->employee?->user_id) {
+                $notif->toUsers(
+                    userIds: [$parent->employee->user_id],
+                    category: 'request',
+                    title: 'WFH Tasks Approved — Submit Progress & Proof',
+                    message: "{$request->user()->name} approved your WFH tasks for {$formattedDate} ({$parent->request_no}). You can now submit Progress & Proof per task on your Dashboard.",
+                    level: 'success',
+                    url: '/employee',
+                    subjectType: 'wfh',
+                    subjectId: $parent->id,
+                );
+            }
+        }
 
         return response()->json([
             'success' => true,
-            'message' => 'WFH day verified and recorded as attendance.',
+            'message' => 'WFH task plan approved. The employee can now submit sequential Progress & Proof on their Dashboard.',
+            'data' => $this->freshDetail($tracker->work_from_home_id),
+        ]);
+    }
+
+    /**
+     * Step A — Supervisor Return:
+     * Returns the submitted WFH Daily Activity Log to the employee with mandatory remarks.
+     */
+    public function supervisorReturn(Request $request, WfhTracker $wfhTracker): JsonResponse
+    {
+        $validated = $request->validate([
+            'remarks' => ['required', 'string', 'max:1000'],
+        ]);
+
+        $tracker = DB::transaction(function () use ($request, $wfhTracker, $validated): WfhTracker {
+            $parent = WorkFromHome::whereKey($wfhTracker->work_from_home_id)->lockForUpdate()->firstOrFail();
+            if ($parent->status !== 'approved') {
+                throw ValidationException::withMessages(['status' => 'Only approved WFH requests can be reviewed.']);
+            }
+
+            $record = WfhTracker::query()->lockForUpdate()->findOrFail($wfhTracker->id);
+            if ($record->status !== 'submitted') {
+                throw ValidationException::withMessages([
+                    'status' => 'Only submitted WFH Daily Activity Logs can be returned.',
+                ]);
+            }
+
+            $record->update([
+                'status' => 'returned',
+                'supervisor_status' => 'returned',
+                'supervisor_approved_by' => $request->user()->id,
+                'supervisor_reviewed_at' => now(),
+                'supervisor_remarks' => $validated['remarks'],
+                'remarks' => $validated['remarks'],
+            ]);
+
+            return $record;
+        });
+
+        $parent = WorkFromHome::with('employee:id,user_id')->find($tracker->work_from_home_id);
+        if ($parent?->employee?->user_id) {
+            app(NotificationService::class)->toUsers(
+                userIds: [$parent->employee->user_id],
+                category: 'request',
+                title: 'WFH Daily Activity Log returned by Supervisor',
+                message: "Your WFH Daily Activity Log for ".$tracker->date_attendance->format('M j, Y')
+                    ." ({$parent->request_no}) was returned by {$request->user()->name}. Remarks: {$validated['remarks']}",
+                level: 'warning',
+                url: '/employee/requests/work-from-home',
+                subjectType: 'wfh',
+                subjectId: $parent->id,
+            );
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'WFH Daily Activity Log returned to the employee for revision.',
+            'data' => $this->freshDetail($tracker->work_from_home_id),
+        ]);
+    }
+
+    public function accept(Request $request, WfhTracker $wfhTracker): JsonResponse
+    {
+        $user = $request->user();
+        $roleName = mb_strtolower(trim((string) ($user?->role?->name ?? '')));
+        if ($roleName === 'supervisor') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Supervisors cannot perform HR final verification. Use Supervisor Verification ("Noted by") instead.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'remarks' => ['nullable', 'string', 'max:1000'],
+            'override_supervisor' => ['nullable', 'boolean'],
+        ]);
+
+        $overrideSupervisor = (bool) ($validated['override_supervisor'] ?? false);
+        $tracker = $this->review($request, $wfhTracker, 'accepted', $validated['remarks'] ?? null, $overrideSupervisor);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'WFH Daily Activity Log verified by HR and posted to attendance.',
             'data' => $this->freshDetail($tracker->work_from_home_id),
         ]);
     }
@@ -188,9 +577,24 @@ class WfhDocumentController extends Controller
 
         $tracker = $this->review($request, $wfhTracker, 'returned', $validated['remarks']);
 
+        $parent = WorkFromHome::with('employee:id,user_id')->find($tracker->work_from_home_id);
+        if ($parent?->employee?->user_id) {
+            app(NotificationService::class)->toUsers(
+                userIds: [$parent->employee->user_id],
+                category: 'request',
+                title: 'WFH Daily Activity Log returned by HR',
+                message: "Your WFH Daily Activity Log for ".$tracker->date_attendance->format('M j, Y')
+                    ." ({$parent->request_no}) was returned by HR. Remarks: {$validated['remarks']}",
+                level: 'warning',
+                url: '/employee/requests/work-from-home',
+                subjectType: 'wfh',
+                subjectId: $parent->id,
+            );
+        }
+
         return response()->json([
             'success' => true,
-            'message' => 'WFH day returned to the employee.',
+            'message' => 'WFH Daily Activity Log returned to the employee.',
             'data' => $this->freshDetail($tracker->work_from_home_id),
         ]);
     }
@@ -228,9 +632,14 @@ class WfhDocumentController extends Controller
         ]);
     }
 
-    private function review(Request $request, WfhTracker $wfhTracker, string $status, ?string $remarks): WfhTracker
-    {
-        return DB::transaction(function () use ($request, $wfhTracker, $status, $remarks): WfhTracker {
+    private function review(
+        Request $request,
+        WfhTracker $wfhTracker,
+        string $status,
+        ?string $remarks,
+        bool $overrideSupervisor = false
+    ): WfhTracker {
+        return DB::transaction(function () use ($request, $wfhTracker, $status, $remarks, $overrideSupervisor): WfhTracker {
             $parent = WorkFromHome::whereKey($wfhTracker->work_from_home_id)->lockForUpdate()->firstOrFail();
             if ($parent->status !== 'approved') {
                 throw ValidationException::withMessages(['status' => 'Only approved WFH requests can be reviewed.']);
@@ -243,6 +652,37 @@ class WfhDocumentController extends Controller
                 throw ValidationException::withMessages([
                     'status' => 'Only submitted WFH days can be reviewed.',
                 ]);
+            }
+
+            if ($status === 'accepted') {
+                if (
+                    ! $overrideSupervisor
+                    && $record->supervisor_status !== 'approved'
+                    && $this->hasDepartmentApproversFor($parent->employee_id)
+                ) {
+                    throw ValidationException::withMessages([
+                        'supervisor_status' => 'Approve the WFH task plan ("Noted by") first before HR final attendance posting.',
+                    ]);
+                }
+
+                // Enforce that ALL logged tasks have both Progress remarks AND Proof attachment before posting attendance
+                $record->loadMissing('entries');
+                $loggedEntries = $record->entries->filter(
+                    fn (WfhActivityLogEntry $e): bool => trim((string) $e->task_description) !== ''
+                );
+
+                if ($loggedEntries->isNotEmpty()) {
+                    $completedEntries = $loggedEntries->filter(
+                        fn (WfhActivityLogEntry $e): bool => trim((string) ($e->remarks_output ?? '')) !== ''
+                            && ! empty($e->progress_proof_path)
+                    );
+
+                    if ($completedEntries->count() < $loggedEntries->count()) {
+                        throw ValidationException::withMessages([
+                            'entries' => "Cannot post final attendance yet: only {$completedEntries->count()} of {$loggedEntries->count()} task(s) have Progress & Proof submitted. Wait for the employee to complete all tasks first.",
+                        ]);
+                    }
+                }
             }
 
             $record->update([
@@ -260,6 +700,19 @@ class WfhDocumentController extends Controller
         });
     }
 
+    private function hasDepartmentApproversFor(int $employeeId): bool
+    {
+        $deptId = DepartmentHead::departmentOf($employeeId);
+        if (! $deptId) {
+            return false;
+        }
+
+        return DB::table('department_approvers')
+            ->where('department_id', $deptId)
+            ->where('employee_id', '!=', $employeeId)
+            ->exists();
+    }
+
     /**
      * Record a verified WFH day as a complete attendance log in time_logs.
      */
@@ -267,6 +720,7 @@ class WfhDocumentController extends Controller
     {
         $tracker->load([
             'workFromHome',
+            'entries',
             'employee.latestEmployment.workSchedule.days',
             'employee.employments.workSchedule.days',
         ]);
@@ -283,11 +737,15 @@ class WfhDocumentController extends Controller
         $scheduleDay = $schedule?->days
             ?->first(fn ($d) => strtolower(substr(trim((string) $d->day_of_week), 0, 3)) === $dayPrefix);
 
-        $timeInStr = $scheduleDay?->time_in ?: ($schedule?->time_in ?: '08:00:00');
-        $timeOutStr = $scheduleDay?->time_out ?: ($schedule?->time_out ?: '17:00:00');
+        $rawIn = $scheduleDay?->time_in ?: ($schedule?->time_in ?: '08:00:00');
+        $rawOut = $scheduleDay?->time_out ?: ($schedule?->time_out ?: '17:00:00');
 
-        $scheduledIn = Carbon::parse("{$workDate} {$timeInStr}");
-        $scheduledOut = Carbon::parse("{$workDate} {$timeOutStr}");
+        $timeInStr = $rawIn instanceof Carbon ? $rawIn->format('H:i') : Carbon::parse((string) $rawIn)->format('H:i');
+        $timeOutStr = $rawOut instanceof Carbon ? $rawOut->format('H:i') : Carbon::parse((string) $rawOut)->format('H:i');
+
+        $tz = config('app.attendance_timezone', 'Asia/Manila');
+        $scheduledIn = Carbon::parse("{$workDate} {$timeInStr}:00", $tz);
+        $scheduledOut = Carbon::parse("{$workDate} {$timeOutStr}:00", $tz);
 
         if ($scheduledOut->lessThanOrEqualTo($scheduledIn)) {
             $scheduledOut->addDay();
@@ -302,19 +760,47 @@ class WfhDocumentController extends Controller
             ->whereDate('work_date', $workDate)
             ->first();
 
-        $actualIn = $existingLog?->time_in ?? $scheduledIn;
-        $actualOut = $existingLog?->time_out ?? $scheduledOut;
-        $actualWorkedMinutes = ($existingLog && $existingLog->worked_minutes > 0)
-            ? (int) $existingLog->worked_minutes
-            : $workedMinutes;
+        // Derive time_in, time_out, and worked_minutes from logged Activity Log task intervals when available.
+        $loggedEntries = $tracker->entries
+            ->filter(fn (WfhActivityLogEntry $e): bool => trim((string) $e->task_description) !== '')
+            ->sortBy('start_time')
+            ->values();
+
+        if ($loggedEntries->isNotEmpty()) {
+            $firstEntry = $loggedEntries->first();
+            $lastEntry = $loggedEntries->last();
+
+            $actualIn = Carbon::parse("{$workDate} {$firstEntry->start_time}", $tz);
+            $actualOut = Carbon::parse("{$workDate} {$lastEntry->end_time}", $tz);
+            if ($actualOut->lessThanOrEqualTo($actualIn)) {
+                $actualOut->addDay();
+            }
+
+            $summedMinutes = (int) $loggedEntries->sum('duration_minutes');
+            $actualWorkedMinutes = $summedMinutes > 0
+                ? $summedMinutes
+                : ($tracker->total_worked_minutes > 0 ? (int) $tracker->total_worked_minutes : $workedMinutes);
+        } else {
+            $actualIn = $existingLog?->time_in ?? $scheduledIn;
+            $actualOut = $existingLog?->time_out ?? $scheduledOut;
+            $actualWorkedMinutes = ($existingLog && $existingLog->worked_minutes > 0)
+                ? (int) $existingLog->worked_minutes
+                : $workedMinutes;
+        }
+
+        $appTz = config('app.timezone', 'UTC');
+        $scheduledInDb = $scheduledIn->copy()->setTimezone($appTz);
+        $scheduledOutDb = $scheduledOut->copy()->setTimezone($appTz);
+        $actualInDb = $actualIn->copy()->setTimezone($appTz);
+        $actualOutDb = $actualOut->copy()->setTimezone($appTz);
 
         if ($existingLog) {
             $existingLog->update([
                 'work_schedule_id' => $schedule?->id ?? $existingLog->work_schedule_id,
-                'scheduled_time_in' => $scheduledIn,
-                'scheduled_time_out' => $scheduledOut,
-                'time_in' => $actualIn,
-                'time_out' => $actualOut,
+                'scheduled_time_in' => $scheduledInDb,
+                'scheduled_time_out' => $scheduledOutDb,
+                'time_in' => $actualInDb,
+                'time_out' => $actualOutDb,
                 'worked_minutes' => $actualWorkedMinutes,
                 'source' => 'wfh',
                 'status' => 'complete',
@@ -327,10 +813,10 @@ class WfhDocumentController extends Controller
             'employee_id' => $tracker->employee_id,
             'work_date' => $workDate,
             'work_schedule_id' => $schedule?->id,
-            'scheduled_time_in' => $scheduledIn,
-            'scheduled_time_out' => $scheduledOut,
-            'time_in' => $actualIn,
-            'time_out' => $actualOut,
+            'scheduled_time_in' => $scheduledInDb,
+            'scheduled_time_out' => $scheduledOutDb,
+            'time_in' => $actualInDb,
+            'time_out' => $actualOutDb,
             'late_minutes' => 0,
             'raw_late_minutes' => 0,
             'grace_period_minutes' => (int) ($schedule?->grace_period ?? 0),
@@ -364,7 +850,10 @@ class WfhDocumentController extends Controller
             'approvedBy:id,name',
             'trackers' => fn ($query) => $query->orderBy('date_attendance'),
             'trackers.images',
+            'trackers.entries',
             'trackers.approvedBy:id,name',
+            'trackers.supervisorApprovedBy:id,name',
+            'trackers.entriesEditedBy:id,name',
         ];
     }
 
@@ -398,13 +887,17 @@ class WfhDocumentController extends Controller
             'expected' => $days->count(),
             'not_submitted' => $count('not_submitted') + $count('draft'),
             'submitted' => $count('submitted'),
+            'awaiting_supervisor' => $days->filter(fn (array $d): bool => $d['status'] === 'submitted' && ($d['supervisor_status'] ?? 'pending') !== 'approved')->count(),
+            'awaiting_hr' => $days->filter(fn (array $d): bool => $d['status'] === 'submitted' && ($d['supervisor_status'] ?? 'pending') === 'approved')->count(),
             'accepted' => $count('accepted'),
             'returned' => $count('returned'),
+            'voided' => $count('voided'),
             'attachments' => $days->sum(fn (array $day): int => count($day['images']) + ($day['document'] ? 1 : 0)),
+            'entries' => $days->sum(fn (array $day): int => count($day['entries'] ?? [])),
             'time_logs' => $timeLogsCount,
         ];
 
-        $hasData = ($counts['attachments'] > 0) || ($counts['submitted'] > 0) || ($counts['accepted'] > 0) || ($timeLogsCount > 0);
+        $hasData = ($counts['attachments'] > 0) || ($counts['entries'] > 0) || ($counts['submitted'] > 0) || ($counts['accepted'] > 0) || ($timeLogsCount > 0);
 
         $documentStatus = match (true) {
             $wfh->status === 'cancelled' => 'cancelled',
@@ -429,6 +922,7 @@ class WfhDocumentController extends Controller
             'approved_by' => $wfh->approvedBy?->name,
             'approved_at' => $wfh->approved_at?->toDateString(),
             'has_schedule' => $this->schedule->hasSchedule($wfh),
+            'has_department_approvers' => $this->hasDepartmentApproversFor($wfh->employee_id),
             'document_status' => $documentStatus,
             'counts' => $counts,
             'has_data' => $hasData,
@@ -446,23 +940,56 @@ class WfhDocumentController extends Controller
             fn (WfhTracker $tracker): string => $tracker->date_attendance->toDateString()
         );
 
+        $breakdownByDate = collect($this->schedule->scheduleBreakdown($wfh)['breakdown'] ?? [])
+            ->keyBy('date');
+
         return collect($this->schedule->workingDates($wfh))
             ->merge($trackers->keys())
             ->unique()
             ->sort()
             ->values()
-            ->map(function (string $date) use ($trackers): array {
+            ->map(function (string $date) use ($wfh, $trackers, $breakdownByDate): array {
                 /** @var WfhTracker|null $tracker */
                 $tracker = $trackers->get($date);
+                $dayMeta = $breakdownByDate->get($date);
+                [$scheduledIn, $scheduledOut] = $this->resolveShiftBounds($wfh, $date);
+
+                $entries = $tracker
+                    ? $tracker->entries->map(fn (WfhActivityLogEntry $entry): array => [
+                        'id' => $entry->id,
+                        'start_time' => substr((string) $entry->start_time, 0, 5),
+                        'end_time' => substr((string) $entry->end_time, 0, 5),
+                        'task_description' => $entry->task_description,
+                        'remarks_output' => $entry->remarks_output,
+                        'progress_updated_at' => $entry->progress_updated_at?->toIso8601String(),
+                        'progress_proof' => $entry->progress_proof_path ? $this->fileInfo($entry->progress_proof_path) : null,
+                        'duration_minutes' => (int) $entry->duration_minutes,
+                        'sort_order' => (int) $entry->sort_order,
+                    ])->values()->all()
+                    : [];
 
                 return [
                     'date' => $date,
+                    'schedule_time' => $dayMeta['schedule_time'] ?? null,
+                    'shift_start' => $scheduledIn->format('H:i'),
+                    'shift_end' => $scheduledOut->format('H:i'),
                     'tracker_id' => $tracker?->id,
                     'status' => $tracker?->status ?? 'not_submitted',
                     'remarks' => $tracker?->remarks,
+                    'end_of_day_summary' => $tracker?->end_of_day_summary,
+                    'employee_certified' => (bool) ($tracker?->employee_certified ?? false),
+                    'certified_at' => $tracker?->certified_at?->toIso8601String(),
+                    'supervisor_status' => $tracker?->supervisor_status ?? 'pending',
+                    'supervisor_approved_by' => $tracker?->supervisorApprovedBy?->name,
+                    'supervisor_reviewed_at' => $tracker?->supervisor_reviewed_at?->toIso8601String(),
+                    'supervisor_remarks' => $tracker?->supervisor_remarks,
+                    'total_worked_minutes' => (int) ($tracker?->total_worked_minutes ?? 0),
+                    'entries_edited_by' => $tracker?->entriesEditedBy?->name,
+                    'entries_edited_at' => $tracker?->entries_edited_at?->toIso8601String(),
                     'submitted_at' => $tracker?->submitted_at?->toIso8601String(),
                     'reviewed_at' => $tracker?->reviewed_at?->toIso8601String(),
                     'reviewed_by' => $tracker?->approvedBy?->name,
+                    'entries' => $entries,
                     'document' => $tracker?->doc_path ? $this->fileInfo($tracker->doc_path) : null,
                     'images' => $tracker
                         ? $tracker->images->map(fn ($image): array => [
