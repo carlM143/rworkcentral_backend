@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 
 class TripTicket extends Model
 {
-        protected $fillable = [
+    protected $fillable = [
         'ticket_no',
         'requesting_department_id',
         'requested_by',
@@ -27,14 +27,14 @@ class TripTicket extends Model
         'odometer_out',
         'odometer_in',
         'status',
+        'approval_status',    
+        'hr_final_required',
+        'approval_acted_by',   
+        'approval_acted_at',
+        'approval_remarks',
         'remarks',
         'created_by',
     ];
-
-    public function approver(): BelongsTo
-    {
-        return $this->belongsTo(Employee::class, 'approved_by');
-    }
 
     protected function casts(): array
     {
@@ -42,7 +42,19 @@ class TripTicket extends Model
             'trip_date' => 'date',
             'odometer_out' => 'integer',
             'odometer_in' => 'integer',
+            'hr_final_required' => 'boolean',
+            'approval_acted_at' => 'datetime',
         ];
+    }
+
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(Employee::class, 'approved_by');
+    }
+
+    public function approvalActor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approval_acted_by');
     }
 
     public function requestingDepartment(): BelongsTo

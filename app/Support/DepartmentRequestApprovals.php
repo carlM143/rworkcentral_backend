@@ -5,18 +5,6 @@ namespace App\Support;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
-/**
- * Department approvals of a request, before HR's final approval.
- *
- * When the requester's department is set up in Settings › Approval Workflow,
- * approvers come from its levels (by position), level by level:
- *   level 1 records are "pending", later levels "waiting";
- *   a level is done when one ("any") or every ("all") approver approved;
- *   then the next level becomes "pending". Any rejection rejects the request.
- *
- * Departments not set up in Approval Workflow have no department step:
- * their requests go straight to HR.
- */
 class DepartmentRequestApprovals
 {
     public static function canApprove(User $user, string $type): bool
@@ -27,6 +15,7 @@ class DepartmentRequestApprovals
             'undertime' => ['approvals', 'undertime'],
             'oba' => ['approvals', 'oba'],
             'wfh' => ['wfh', 'requests'],
+            'trip_ticket' => ['approvals', 'trip_tickets'],
             default => [null, null],
         };
         return $module !== null && $user->hasPrivilege($module, "{$feature}.view")
@@ -103,6 +92,7 @@ class DepartmentRequestApprovals
             'undertime' => '/admin/approvals/undertime',
             'wfh' => '/admin/wfh/requests',
             'oba' => '/admin/approvals/oba-request',
+            'trip_ticket' => '/admin/approvals/trip-tickets',
             default => '/admin',
         };
     }

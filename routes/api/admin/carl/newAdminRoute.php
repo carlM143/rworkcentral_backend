@@ -86,6 +86,16 @@ Route::patch('trip-tickets/{tripTicket}/depart', [TripTicketController::class, '
 Route::patch('trip-tickets/{tripTicket}/return', [TripTicketController::class, 'returnTrip']);
 Route::patch('trip-tickets/{tripTicket}/cancel', [TripTicketController::class, 'cancel']);
 
+Route::get('trip-ticket-approvals', [TripTicketController::class, 'approvals'])
+    ->middleware('privilege:approvals,trip_tickets.view');
+Route::patch('trip-ticket-approvals/{tripTicket}/approve', [TripTicketController::class, 'approve'])
+    ->middleware('privilege:approvals,trip_tickets.edit,trip_tickets.approve');
+Route::patch('trip-ticket-approvals/{tripTicket}/reject', [TripTicketController::class, 'reject'])
+    ->middleware('privilege:approvals,trip_tickets.edit,trip_tickets.approve');
+Route::patch('trip-ticket-approvals/{tripTicket}/override', [TripTicketController::class, 'override'])
+    ->middleware('privilege:approvals,trip_tickets.approve');
+
+
 // ============================================
 // VEHICLES
 // ============================================

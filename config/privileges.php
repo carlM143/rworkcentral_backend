@@ -242,6 +242,7 @@ return [
                 'overtime' => ['label' => 'Overtime Approvals', 'actions' => ['view', 'edit', 'approve'], 'notes' => 'Edit = assigned department approval. Approve = final HR approval.'],
                 'undertime' => ['label' => 'Undertime Approvals', 'actions' => ['view', 'edit', 'approve'], 'notes' => 'Edit = assigned department approval. Approve = final HR approval.'],
                 'oba' => ['label' => 'OBA Approvals', 'actions' => ['view', 'edit', 'approve'], 'notes' => 'Edit = assigned department approval. Approve = final HR approval.'],
+                'trip_tickets' => ['label' => 'Trip Ticket Approvals', 'actions' => ['view', 'edit', 'approve'], 'notes' => 'Edit = assigned department approval. Approve = final HR approval.'],
             ],
         ],
 
@@ -347,6 +348,10 @@ return [
         'payroll:thirteenth_month.view' => 'reports:thirteenth_month.view',
         // Saving the 13th month pay goes with finalizing payroll
         'payroll:thirteenth_month.create' => 'payroll:processing.finalize',
+        // Trip tickets now follow the approval flow, like OBA
+        'approvals:trip_tickets.view' => 'approvals:oba.view',
+        'approvals:trip_tickets.edit' => 'approvals:oba.edit',
+        'approvals:trip_tickets.approve' => 'approvals:oba.approve',
     ],
 
     'defaults' => [

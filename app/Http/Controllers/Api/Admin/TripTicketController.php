@@ -10,6 +10,7 @@ use App\Models\TripTicket;
 use App\Models\Vehicle;
 use App\Services\DriverAvailabilityService;
 use App\Services\TripScheduleService;
+use App\Support\TripTicketApproval;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -52,7 +53,7 @@ class TripTicketController extends Controller
 
     /**
      * GET /admin/trip-tickets
-     *   ?page=&per_page=&search=&status=&driver_id=&department_id=&date_from=&date_to=
+     *   ?page=&per_page=&search=&status=&approval_status=&driver_id=&department_id=&date_from=&date_to=
      */
     public function index(Request $request): JsonResponse
     {
@@ -61,6 +62,7 @@ class TripTicketController extends Controller
             'per_page' => ['nullable', 'integer', 'min:1', 'max:200'],
             'search' => ['nullable', 'string', 'max:100'],
             'status' => ['nullable', 'in:scheduled,ongoing,completed,cancelled'],
+            'approval_status' => ['nullable', 'in:pending,pending_department,pending_hr,approved,rejected'],
             'driver_id' => ['nullable', 'integer'],
             'department_id' => ['nullable', 'integer'],
             'date_from' => ['nullable', 'date'],
@@ -72,6 +74,9 @@ class TripTicketController extends Controller
         $query = TripTicket::query()
             ->with($this->relations())
             ->when($validated['status'] ?? null, fn ($q, $status) => $q->where('status', $status))
+            ->when($validated['approval_status'] ?? null, fn ($q, $approval) => $approval === 'pending'
+                ? $q->whereIn('approval_status', ['pending_department', 'pending_hr'])
+                : $q->where('approval_status', $approval))
             ->when($validated['driver_id'] ?? null, fn ($q, $id) => $q->where('driver_id', $id))
             ->when($validated['department_id'] ?? null, fn ($q, $id) => $q->where('requesting_department_id', $id))
             ->when($validated['date_from'] ?? null, fn ($q, $date) => $q->whereDate('trip_date', '>=', $date))
@@ -271,10 +276,26 @@ class TripTicketController extends Controller
 
             $ticket->passengers()->sync($passengerIds);
 
+            // Settings › Approval Workflow (request type "trip_ticket")
+            TripTicketApproval::start($ticket);
+
             return $ticket;
         });
 
-        return $this->respond($ticket, "Trip ticket {$ticket->ticket_no} created.", 201);
+        $ticket->refresh();
+        if ($ticket->approval_status === 'pending_department') {
+            TripTicketApproval::notifyApprovers($ticket);
+        } elseif ($ticket->approval_status === 'pending_hr') {
+            TripTicketApproval::notifyHr($ticket, $request->user()?->id);
+        }
+
+        $message = match ($ticket->approval_status) {
+            'pending_department' => "Trip ticket {$ticket->ticket_no} created and sent to the department approvers.",
+            'pending_hr' => "Trip ticket {$ticket->ticket_no} created and sent to HR for approval.",
+            default => "Trip ticket {$ticket->ticket_no} created and approved.",
+        };
+
+        return $this->respond($ticket, $message, 201);
     }
 
     /**
@@ -327,6 +348,12 @@ class TripTicketController extends Controller
 
             if ($ticket->status !== 'scheduled') {
                 throw ValidationException::withMessages(['status' => 'Only scheduled trips can depart.']);
+            }
+
+            if (($ticket->approval_status ?? 'approved') !== 'approved') {
+                throw ValidationException::withMessages([
+                    'status' => 'This trip ticket is not approved yet. It can depart once it is approved.',
+                ]);
             }
 
             if ($company) {
@@ -436,10 +463,186 @@ class TripTicketController extends Controller
                 'remarks' => trim($validated['remarks']),
             ]);
 
+            TripTicketApproval::stop($ticket);
+
             return $ticket;
         });
 
         return $this->respond($ticket, "{$ticket->ticket_no} cancelled.");
+    }
+
+    // =====================================================
+    // APPROVALS (Approval Center › Trip Ticket Approvals)
+    // =====================================================
+
+    /**
+     * GET /admin/trip-ticket-approvals?tab=pending|history&search=&page=
+     *
+     * Pending: tickets waiting for this user (assigned department approver), and
+     * for HR (Trip Ticket Approvals › Approve) every ticket still in approval.
+     * History: tickets this user decided on (HR: every decided ticket).
+     */
+    public function approvals(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'tab' => ['nullable', 'in:pending,history'],
+            'search' => ['nullable', 'string', 'max:100'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        $user = $request->user();
+        $userId = (int) $user->id;
+        $isHr = TripTicketApproval::canApproveAsHr($user);
+        $tab = $validated['tab'] ?? 'pending';
+        $search = trim((string) ($validated['search'] ?? ''));
+
+        $assigned = fn (array $statuses) => DB::table('department_request_approvals')
+            ->select('request_id')
+            ->where('request_type', TripTicketApproval::TYPE)
+            ->where('user_id', $userId)
+            ->whereIn('status', $statuses);
+
+        $pendingScope = function ($q) use ($isHr, $assigned) {
+            $q->where('status', 'scheduled')->where(function ($w) use ($isHr, $assigned) {
+                $w->where(fn ($d) => $d->where('approval_status', 'pending_department')->whereIn('id', $assigned(['pending'])));
+                if ($isHr) {
+                    $w->orWhereIn('approval_status', ['pending_department', 'pending_hr']);
+                }
+            });
+        };
+
+        $query = TripTicket::query()
+            ->with($this->relations())
+            ->when($tab === 'pending', $pendingScope)
+            ->when($tab === 'history', function ($q) use ($isHr, $assigned, $userId) {
+                $q->whereIn('approval_status', ['approved', 'rejected'])
+                    ->whereNotNull('approval_acted_at');
+                if (! $isHr) {
+                    $q->where(fn ($w) => $w->whereIn('id', $assigned(['approved', 'rejected']))
+                        ->orWhere('approval_acted_by', $userId));
+                }
+            })
+            ->when($search !== '', function ($q) use ($search) {
+                $like = '%'.$search.'%';
+                $q->where(fn ($w) => $w->where('ticket_no', 'like', $like)
+                    ->orWhere('destination', 'like', $like)
+                    ->orWhere('purpose', 'like', $like)
+                    ->orWhereHas('requester', fn ($e) => $e->where('firstname', 'like', $like)->orWhere('lastname', 'like', $like)));
+            })
+            ->when($tab === 'pending', fn ($q) => $q->orderBy('trip_date')->orderBy('scheduled_departure'))
+            ->when($tab === 'history', fn ($q) => $q->orderByDesc('approval_acted_at'));
+
+        $page = $query->paginate((int) ($validated['per_page'] ?? 10));
+        $lastOdometer = $this->schedule->lastOdometerByVehicle();
+
+        $forMe = TripTicket::query()->where($pendingScope)->get(['id', 'status', 'approval_status', 'requested_by'])
+            ->filter(fn (TripTicket $t) => TripTicketApproval::canAct($t, $user))
+            ->count();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Trip ticket approvals retrieved.',
+            'data' => collect($page->items())
+                ->map(fn (TripTicket $ticket): array => $this->format($ticket, $lastOdometer))
+                ->values(),
+            'meta' => [
+                'current_page' => $page->currentPage(),
+                'last_page' => $page->lastPage(),
+                'per_page' => $page->perPage(),
+                'total' => $page->total(),
+                'from' => $page->firstItem() ?? 0,
+                'to' => $page->lastItem() ?? 0,
+            ],
+            'counts' => ['for_me' => $forMe],
+            'is_hr' => $isHr,
+        ]);
+    }
+
+    /**
+     * PATCH /admin/trip-ticket-approvals/{tripTicket}/approve  { remarks? }
+     */
+    public function approve(Request $request, TripTicket $tripTicket): JsonResponse
+    {
+        $validated = $request->validate(['remarks' => ['nullable', 'string', 'max:1000']]);
+
+        return $this->decide($request, $tripTicket, true, $validated['remarks'] ?? null);
+    }
+
+    /**
+     * PATCH /admin/trip-ticket-approvals/{tripTicket}/reject  { remarks }
+     */
+    public function reject(Request $request, TripTicket $tripTicket): JsonResponse
+    {
+        $validated = $request->validate([
+            'remarks' => ['required', 'string', 'max:1000'],
+        ], [
+            'remarks.required' => 'Enter the reason for rejecting.',
+        ]);
+
+        return $this->decide($request, $tripTicket, false, trim($validated['remarks']));
+    }
+
+    /**
+     * PATCH /admin/trip-ticket-approvals/{tripTicket}/override  { reason }
+     * HR skips the pending department approvals, with a recorded reason.
+     */
+    public function override(Request $request, TripTicket $tripTicket): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'max:1000'],
+        ], [
+            'reason.required' => 'Enter the reason for skipping department approval.',
+        ]);
+
+        $user = $request->user();
+        $event = '';
+        $ticket = DB::transaction(function () use ($tripTicket, $user, $validated, &$event): TripTicket {
+            $ticket = TripTicket::query()->lockForUpdate()->findOrFail($tripTicket->id);
+            $event = TripTicketApproval::override($ticket, $user, trim($validated['reason']));
+
+            return $ticket;
+        });
+
+        if ($event === 'approved') {
+            TripTicketApproval::notifyRequester($ticket, true, null, $user->name);
+        }
+
+        return $this->respond($ticket, $event === 'to_hr'
+            ? "Department approval skipped. {$ticket->ticket_no} is ready for HR's final approval."
+            : "Department approval skipped. {$ticket->ticket_no} is approved.");
+    }
+
+    private function decide(Request $request, TripTicket $tripTicket, bool $approve, ?string $remarks): JsonResponse
+    {
+        $user = $request->user();
+        $result = ['event' => '', 'level' => null];
+
+        $ticket = DB::transaction(function () use ($tripTicket, $user, $approve, $remarks, &$result): TripTicket {
+            $ticket = TripTicket::query()->lockForUpdate()->findOrFail($tripTicket->id);
+            $result = TripTicketApproval::decide($ticket, $user, $approve, $remarks);
+
+            return $ticket;
+        });
+
+        match ($result['event']) {
+            'next_level' => TripTicketApproval::notifyApprovers($ticket, $result['level']),
+            'to_hr' => TripTicketApproval::notifyHr($ticket, $user->id),
+            'approved' => TripTicketApproval::notifyRequester($ticket, true, $remarks, $user->name),
+            'rejected' => TripTicketApproval::notifyRequester($ticket, false, $remarks, $user->name),
+            default => null,
+        };
+
+        $message = match ($result['event']) {
+            'recorded' => 'Your approval was recorded. The ticket moves on when its approval level is complete.',
+            'next_level' => "Approved. {$ticket->ticket_no} moved to approval level {$result['level']}.",
+            'to_hr' => "Approved. {$ticket->ticket_no} now goes to HR for the final approval.",
+            'approved' => "{$ticket->ticket_no} approved. The trip can depart on schedule.",
+            'rejected' => "{$ticket->ticket_no} rejected. The driver and vehicle are free again.",
+            default => 'Saved.',
+        };
+
+        return $this->respond($ticket, $message);
     }
 
     // =====================================================
@@ -556,7 +759,6 @@ class TripTicketController extends Controller
         $validated = $request->validate([
             'requesting_department_id' => ['required', 'integer', 'exists:departments,id'],
             'requested_by' => ['required', 'integer', 'exists:employees,id'],
-            'approved_by' => ['required', 'integer', 'exists:employees,id'],
             'trip_date' => ['required', 'date', 'after_or_equal:today'],
             'scheduled_departure' => ['required', 'date_format:H:i'],
             'expected_return' => ['required', 'date_format:H:i', 'after:scheduled_departure'],
@@ -593,7 +795,6 @@ class TripTicketController extends Controller
         return [
             'requesting_department_id' => $v['requesting_department_id'],
             'requested_by' => $v['requested_by'],
-            'approved_by' => $v['approved_by'],
             'trip_date' => $v['trip_date'],
             'scheduled_departure' => $v['scheduled_departure'],
             'expected_return' => $v['expected_return'],
@@ -777,6 +978,7 @@ class TripTicketController extends Controller
                     'position' => $t->requester->latestEmployment?->position?->position ?? '—',
                 ]
                 : null,
+            // Final approver (filled when the approval flow completes)
             'approved_by' => $t->approver
                 ? [
                     'id' => $t->approver->id,
@@ -784,6 +986,7 @@ class TripTicketController extends Controller
                     'position' => $t->approver->latestEmployment?->position?->position ?? '—',
                 ]
                 : null,
+            'approval' => TripTicketApproval::summary($t, request()->user()),
             'vehicle_mode' => $mode,
             'vehicle_other' => $t->vehicle_other,
             'vehicle_label' => $company

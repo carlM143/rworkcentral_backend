@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\DB;
 
 class ApprovalWorkflow
 {
-    public const TYPES = ['leave', 'overtime', 'undertime', 'oba', 'wfh', 'time_correction', 'rest_day_switch'];
+    public const TYPES = ['leave', 'overtime', 'undertime', 'oba', 'wfh', 'time_correction', 'rest_day_switch', 'trip_ticket'];
 
     public const MAX_LEVELS = 3;
 
