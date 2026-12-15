@@ -242,7 +242,8 @@ Route::patch('leave-approvals/{leaveRequest}/revert', [LeaveApprovalController::
 // ============================================
 
 Route::get('leave-credit-transactions', [LeaveCreditTransactionController::class, 'index']);
-Route::post('leave-credit-transactions/adjust', [LeaveCreditTransactionController::class, 'adjust']);
+Route::post('leave-credit-transactions/adjust', [LeaveCreditTransactionController::class, 'adjust'])
+    ->middleware('privilege:leave,balances.edit');
 Route::get('leave-credit-balances', [LeaveCreditTransactionController::class, 'balances']);
 
 // ============================================
