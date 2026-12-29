@@ -71,6 +71,7 @@ class EmployeeController extends Controller
 
             $query->where(function ($query) use ($search) {
                 $query->where('emp_id', 'like', "%{$search}%")
+                    ->orWhere('biometric_no', 'like', "%{$search}%")
                     ->orWhere('firstname', 'like', "%{$search}%")
                     ->orWhere('middlename', 'like', "%{$search}%")
                     ->orWhere('lastname', 'like', "%{$search}%")

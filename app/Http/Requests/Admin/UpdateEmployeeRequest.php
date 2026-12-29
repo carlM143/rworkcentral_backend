@@ -30,6 +30,11 @@ class UpdateEmployeeRequest extends FormRequest
             'employee.gender' => ['nullable', Rule::in(['Male', 'Female'])],
             'employee.civil_status' => ['nullable', Rule::in(['Single', 'Married', 'Widowed', 'Separated', 'Annulled'])],
             'employee.profile_photo' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+            // Biometric ID: unique, except for this employee
+            'employee.biometric_no' => [
+                'nullable', 'string', 'max:50', 'regex:/^[A-Za-z0-9_-]+$/',
+                Rule::unique('employees', 'biometric_no')->ignore($this->route('employee')),
+            ],
 
             // Contact Information
             'contact' => ['sometimes', 'array'],
@@ -68,6 +73,14 @@ class UpdateEmployeeRequest extends FormRequest
             ],
             'documents.*.submitted' => ['sometimes', 'boolean'],
             'documents.*.file' => ['sometimes', 'nullable', 'file', 'mimes:pdf,jpg,jpeg,png,webp', 'max:10240'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'employee.biometric_no.unique' => 'This Biometric ID is already assigned to another employee.',
+            'employee.biometric_no.regex' => 'Biometric ID can only have letters, numbers, - and _.',
         ];
     }
 

@@ -16,6 +16,12 @@ use Throwable;
 
 class TimeLogImportController extends Controller
 {
+    /**
+     * Other names accepted for the ID column (renamed to emp_id).
+     * The value may be the Biometric ID (device user ID) or the HRIS employee ID.
+     */
+    private const ID_COLUMN_ALIASES = ['biometric_no', 'biometric_id', 'bio_id', 'user_id', 'ac_no'];
+
     private const REQUIRED_COLUMNS = [
         'emp_id',
         'work_date',
@@ -78,6 +84,16 @@ class TimeLogImportController extends Controller
                 },
                 $header
             );
+
+            // biometric_no / bio_id / … → emp_id (only when there is no emp_id column)
+            if (! in_array('emp_id', $header, true)) {
+                foreach ($header as $i => $column) {
+                    if (in_array($column, self::ID_COLUMN_ALIASES, true)) {
+                        $header[$i] = 'emp_id';
+                        break;
+                    }
+                }
+            }
 
             if (
                 count($header) !== count(array_unique($header)) ||
@@ -198,13 +214,17 @@ class TimeLogImportController extends Controller
                         $employeeNumber,
                         $employeeCache
                     )) {
+                        // The device's user ID (Biometric ID) comes first, so a
+                        // biometric ID that equals another person's emp_id never
+                        // matches the wrong employee. emp_id is the fallback for
+                        // employees without a Biometric ID yet.
                         $employeeCache[$employeeNumber] =
                             Employee::query()
-                                ->where('emp_id', $employeeNumber)
-                                ->first()
-                            // Biometric devices export their own user ID
-                            ?? Employee::query()
                                 ->where('biometric_no', $employeeNumber)
+                                ->first()
+                            ?? Employee::query()
+                                ->whereNull('biometric_no')
+                                ->where('emp_id', $employeeNumber)
                                 ->first();
                     }
 
@@ -214,7 +234,7 @@ class TimeLogImportController extends Controller
                         $invalid++;
 
                         $errors[] =
-                            "Row {$line}: Employee {$employeeNumber} not found.";
+                            "Row {$line}: No employee has Biometric ID or Employee ID {$employeeNumber}.";
 
                         continue;
                     }

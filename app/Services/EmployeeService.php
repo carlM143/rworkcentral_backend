@@ -35,6 +35,7 @@ class EmployeeService
                 $employee = Employee::create([
                     'user_id' => $user->id,
                     'emp_id' => $this->generateEmployeeId(),
+                    'biometric_no' => filled($personal['biometric_no'] ?? null) ? trim($personal['biometric_no']) : null,
                     'department_id' => $employment['department_id'],
                     'firstname' => $personal['firstname'],
                     'lastname' => $personal['lastname'],
@@ -128,6 +129,11 @@ class EmployeeService
                 $personal = $data['employee'] ?? [];
                 $photo = $personal['profile_photo'] ?? null;
                 unset($personal['profile_photo']);
+
+                // Biometric ID: blank means "not enrolled"
+                if (array_key_exists('biometric_no', $personal)) {
+                    $personal['biometric_no'] = filled($personal['biometric_no']) ? trim($personal['biometric_no']) : null;
+                }
 
                 // Recalculate age if birthday changes
                 if (isset($personal['birthday'])) {

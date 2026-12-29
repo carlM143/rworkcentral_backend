@@ -93,6 +93,11 @@ class TimeLogController extends Controller
                                     'emp_id',
                                     'like',
                                     "%{$search}%"
+                                )
+                                ->orWhere(
+                                    'biometric_no',
+                                    'like',
+                                    "%{$search}%"
                                 );
                         }
                     );
@@ -222,6 +227,10 @@ class TimeLogController extends Controller
 
             'employee_number' =>
                 $employee?->emp_id ?? '',
+
+            // ID enrolled in the biometric device (null = not enrolled)
+            'biometric_no' =>
+                $employee?->biometric_no,
 
             'employee_name' =>
                 $employeeName ?: 'Unknown Employee',
